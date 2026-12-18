@@ -1,0 +1,46 @@
+---
+# Shared platform detection, imported by every phase playbook.
+- name: Detect upstream distro and codename (handles Mint, Pop!_OS, LMDE, ...)
+  ansible.builtin.shell: |
+    . /etc/os-release
+    case " $ID $ID_LIKE " in
+      *" ubuntu "*) echo "ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME}" ;;
+      *" debian "*) echo "debian ${DEBIAN_CODENAME:-$VERSION_CODENAME}" ;;
+      *)            echo "unsupported unknown" ;;
+    esac
+  register: distro_detect
+  changed_when: false
+  check_mode: false
+
+# No module reports the default target; this is a read-only query.
+- name: Detect default systemd target (desktop autodetection)
+  ansible.builtin.command: systemctl get-default  # noqa: command-instead-of-module
+  register: systemd_target
+  changed_when: false
+  check_mode: false
+  # Containers / chroots have no systemd; treat that as "not graphical".
+  failed_when: false
+
+- name: Set platform facts
+  ansible.builtin.set_fact:
+    distro_id: "{{ distro_detect.stdout.split()[0] }}"
+    distro_codename: "{{ distro_detect.stdout.split()[1] }}"
+    deb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, 'unsupported') }}"
+    is_desktop: >-
+      {{ (systemd_target.stdout | default('') == 'graphical.target')
+         if (workstation_desktop | string | lower) == 'auto'
+         else (workstation_desktop | bool) }}
+
+- name: Fail clearly on unsupported platforms
+  ansible.builtin.assert:
+    that:
+      - distro_id in ['ubuntu', 'debian']
+      - deb_arch in ['amd64', 'arm64']
+    fail_msg: >-
+      Unsupported platform ({{ distro_detect.stdout }}, {{ ansible_architecture }}).
+      This repo supports Debian/Ubuntu (and derivatives) on amd64/arm64.
+    quiet: true
+
+- name: Summary
+  ansible.builtin.debug:
+    msg: "{{ distro_id }}/{{ distro_codename }} {{ deb_arch }}, desktop={{ is_desktop }}, user={{ ansible_user_id }}"

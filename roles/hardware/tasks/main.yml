@@ -1,0 +1,53 @@
+---
+# Physical-hardware support. Skipped in VMs and containers, where there is no
+# microcode to load and no GPU/Bluetooth hardware to drive.
+- name: CPU microcode
+  become: true
+  ansible.builtin.apt:
+    name: "{{ 'intel-microcode' if _cpu_vendor == 'intel' else 'amd64-microcode' }}"
+    state: present
+  vars:
+    _cpu_vendor: >-
+      {{ 'intel' if 'GenuineIntel' in ansible_processor
+         else ('amd' if 'AuthenticAMD' in ansible_processor else 'other') }}
+  when: _cpu_vendor in ['intel', 'amd']
+  # Takes effect on next boot; we never reboot automatically.
+
+- name: Bluetooth (BlueZ)
+  when: install_bluetooth | bool
+  block:
+    - name: Install BlueZ
+      become: true
+      ansible.builtin.apt:
+        name: bluez
+        state: present
+
+    - name: Enable bluetooth service
+      become: true
+      ansible.builtin.systemd:
+        name: bluetooth
+        enabled: true
+        state: started
+      when: ansible_service_mgr == 'systemd'
+
+# Ubuntu's recommended drivers (e.g. NVIDIA). Ubuntu ships these as Canonical-signed
+# prebuilt kernel modules, so Secure Boot settings are untouched. Needs a reboot,
+# which we never do automatically.
+- name: Ubuntu recommended drivers
+  when: distro_id == 'ubuntu' and install_ubuntu_drivers | bool
+  block:
+    - name: Install ubuntu-drivers-common
+      become: true
+      ansible.builtin.apt:
+        name: ubuntu-drivers-common
+        state: present
+
+    - name: Run ubuntu-drivers install
+      become: true
+      ansible.builtin.command: ubuntu-drivers install
+      register: ubuntu_drivers
+      changed_when: >-
+        'already installed' not in ubuntu_drivers.stdout
+        and 'No drivers found' not in ubuntu_drivers.stdout
+        and ubuntu_drivers.stdout | trim | length > 0
+      notify: Reboot needed

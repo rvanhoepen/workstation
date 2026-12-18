@@ -1,0 +1,5 @@
+---
+# Never reboots: the user decides when.
+- name: Reboot needed
+  ansible.builtin.debug:
+    msg: "Drivers were installed. Reboot when convenient to load them."

@@ -1,0 +1,37 @@
+---
+# mise from its vendor apt repo (https://mise.jdx.dev/installing-mise.html#apt),
+# plus the pinned baseline tool set in the system config /etc/mise/config.toml.
+# Tools install per-user into ~/.local/share/mise.
+- name: Install mise from its vendor repo
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo:
+      name: mise
+      key_url: https://mise.jdx.dev/gpg-key.pub
+      key_path: /etc/apt/keyrings/mise-archive-keyring.gpg
+      key_fingerprints: [24853EC9F655CE80B48E6C3A8B81C9D17413A06D]
+      dearmor: true
+      line: "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.gpg arch={{ deb_arch }}] https://mise.jdx.dev/deb stable main"
+      packages: [mise]
+
+- name: System mise config dir
+  become: true
+  ansible.builtin.file:
+    path: /etc/mise
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: System mise config (/etc/mise/config.toml)
+  become: true
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: /etc/mise/config.toml
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install mise tools
+  ansible.builtin.include_tasks: install.yml

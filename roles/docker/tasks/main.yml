@@ -1,0 +1,37 @@
+---
+# Docker CE from its vendor repo. Paths/fingerprint from https://docs.docker.com/engine/install/ubuntu/
+# SECURITY: ports published with `docker run -p` are inserted into iptables ahead of
+# ufw's rules and are reachable from the network even when ufw denies them. Bind to
+# 127.0.0.1 (`-p 127.0.0.1:8080:80`) for local-only services.
+- name: Docker CE
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo:
+      name: docker
+      key_url: "https://download.docker.com/linux/{{ distro_id }}/gpg"
+      key_path: /etc/apt/keyrings/docker.asc
+      key_fingerprints: [9DC858229FC7DD38854AE2D88D81803C0EBFCD88]
+      line: "deb [arch={{ deb_arch }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/{{ distro_id }} {{ distro_codename }} stable"
+      packages:
+        - docker-ce
+        - docker-ce-cli
+        - containerd.io
+        - docker-buildx-plugin
+        - docker-compose-plugin
+
+# Membership of `docker` is root-equivalent; that's the accepted trade-off for a dev workstation.
+- name: Add user to docker group (takes effect after re-login)
+  become: true
+  ansible.builtin.user:
+    name: "{{ ansible_user_id }}"
+    groups: docker
+    append: true
+
+- name: Enable docker service
+  become: true
+  ansible.builtin.systemd:  # not systemd_service: keeps Debian 12's ansible-core 2.14 working
+    name: docker
+    enabled: true
+    state: started
+  when: ansible_service_mgr == 'systemd'

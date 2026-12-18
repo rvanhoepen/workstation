@@ -1,0 +1,70 @@
+---
+# Packages (restic, fwupd, lynis, yubikey-manager, pcscd) come from base_packages.
+# This role only ever ENABLES protections; it never disables AppArmor, the
+# firewall or automatic security updates.
+- name: Unattended upgrades
+  when: unattended_upgrades | bool
+  block:
+    - name: Install unattended-upgrades
+      become: true
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+
+    # Our own file (sorted after the distro's 20auto-upgrades, so it wins) instead of
+    # overwriting a file this repo doesn't own.
+    - name: Enable periodic updates + unattended upgrades
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52workstation-auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          // Managed by the workstation repo (roles/security). Local edits will be overwritten.
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+
+- name: Enable pcscd (YubiKey) socket
+  become: true
+  ansible.builtin.systemd:
+    name: pcscd.socket
+    enabled: true
+    state: started
+  when: ansible_service_mgr == 'systemd'
+
+- name: Firewall (ufw)
+  when: ufw_enable | bool
+  tags: [firewall]
+  block:
+    - name: Install ufw
+      become: true
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: Set ufw default policies
+      become: true
+      community.general.ufw:
+        direction: "{{ item.direction }}"
+        default: "{{ item.policy }}"
+      loop:
+        - { direction: incoming, policy: deny }
+        - { direction: outgoing, policy: allow }
+
+    # Inbound openings are opt-in per machine (ufw_rules); none by default.
+    - name: Apply ufw rules
+      become: true
+      community.general.ufw:
+        rule: "{{ item.rule | default('allow') }}"
+        port: "{{ item.port }}"
+        proto: "{{ item.proto | default('any') }}"
+        comment: "{{ item.comment | default(omit) }}"
+      loop: "{{ ufw_rules }}"
+      loop_control:
+        label: "{{ item.port }}/{{ item.proto | default('any') }} {{ item.comment | default('') }}"
+
+    - name: Enable ufw
+      become: true
+      community.general.ufw:
+        state: enabled

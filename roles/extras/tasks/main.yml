@@ -1,0 +1,16 @@
+---
+- name: Extra third-party apt repos
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo: "{{ item }}"
+  loop: "{{ extra_apt_repos }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Extra packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ extra_packages }}"
+    state: present
+  when: extra_packages | length > 0

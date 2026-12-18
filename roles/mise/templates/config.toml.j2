@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Source: workstation repo, group_vars/all.yml -> mise_tools / mise_settings.
+# Personal tools go in ~/.config/mise/config.toml (dotfiles), which takes precedence.
+
+[settings]
+{% for key, value in mise_settings.items() %}
+{{ key }} = {{ value | string | lower if value is boolean else '"' ~ value ~ '"' }}
+{% endfor %}
+
+[tools]
+{% for tool, version in mise_tools.items() %}
+{{ tool if tool is match('^[A-Za-z0-9_-]+$') else '"' ~ tool ~ '"' }} = "{{ version }}"
+{% endfor %}

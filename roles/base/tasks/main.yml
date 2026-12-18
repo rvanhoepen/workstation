@@ -1,0 +1,62 @@
+---
+# Installs only; never upgrades. Upgrades are explicit: `./bootstrap.sh upgrade`
+# (and unattended-upgrades for security fixes).
+- name: Update apt cache
+  become: true
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install base packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+
+- name: Ensure /etc/apt/keyrings exists
+  become: true
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure ~/.local/bin exists
+  ansible.builtin.file:
+    path: "{{ ansible_env.HOME }}/.local/bin"
+    state: directory
+    mode: "0755"
+
+- name: Check for Debian-renamed binaries
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/bin/fdfind, /usr/bin/batcat]
+  register: renamed_bins
+
+- name: Check for existing fd / bat in ~/.local/bin
+  ansible.builtin.stat:
+    path: "{{ ansible_env.HOME }}/.local/bin/{{ item }}"
+    follow: false
+  loop: [fd, bat]
+  register: local_bin_existing
+
+- name: Symlink fd / bat to their usual names (never replaces a file we didn't create)
+  ansible.builtin.file:
+    src: "{{ item.stat.path }}"
+    dest: "{{ ansible_env.HOME }}/.local/bin/{{ _short }}"
+    state: link
+  vars:
+    _short: "{{ {'fdfind': 'fd', 'batcat': 'bat'}[item.stat.path | basename] }}"
+    _existing: "{{ local_bin_existing.results | selectattr('item', 'equalto', _short) | first }}"
+  loop: "{{ renamed_bins.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.stat.path }}"
+  when: not _existing.stat.exists or _existing.stat.islnk
+
+- name: Set login shell
+  become: true
+  ansible.builtin.user:
+    name: "{{ ansible_user_id }}"
+    shell: "{{ user_shell }}"
+  when: user_shell | length > 0

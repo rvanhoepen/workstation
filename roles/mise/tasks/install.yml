@@ -1,0 +1,8 @@
+---
+# Reused by the dotfiles role to pick up tools declared in ~/.config/mise/config.toml.
+- name: Install mise tools
+  ansible.builtin.command: mise install --yes
+  args:
+    chdir: "{{ ansible_env.HOME }}"
+  register: mise_install
+  changed_when: "'all tools are installed' not in (mise_install.stdout ~ mise_install.stderr)"

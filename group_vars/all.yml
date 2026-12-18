@@ -1,0 +1,219 @@
+---
+# Defaults for every machine. Override per machine in local.yml (gitignored),
+# or one-off with: ./bootstrap.sh <phase> -e some_var=value
+#
+# Ownership rule (see AGENTS.md): each tool comes from exactly ONE source.
+#   apt     -> system utilities, daemons, drivers, deeply integrated apps (distro or vendor repo)
+#   mise    -> dev runtimes and fast-moving / versioned CLI tools (pinned)
+#   flatpak -> GUI apps
+#   chezmoi -> user configuration (dotfiles)
+
+# =============================================================================
+# APT (phase 2)
+# =============================================================================
+base_packages:
+  # build + fetch
+  - build-essential        # C compiler (also for nvim-treesitter parsers)
+  - ca-certificates
+  - curl
+  - wget
+  - gnupg                  # also used to verify vendor apt keys
+  - git
+  - unzip
+  - zip
+  - xz-utils
+  - openssh-client
+  - python3-venv           # pre-commit hook environments
+  # shell
+  - zsh
+  - tmux
+  - vim                    # fallback editor; neovim comes from mise
+  # CLI utilities (distro version is good enough)
+  - ripgrep
+  - fd-find                # binary is `fdfind`; symlinked to ~/.local/bin/fd
+  - bat                    # binary is `batcat`; symlinked to ~/.local/bin/bat
+  - jq
+  - btop
+  - htop
+  - tree
+  - httpie
+  - mkcert
+  - libnss3-tools          # lets `mkcert -install` reach Firefox/Chrome trust stores
+  # repo tooling (hooks + CI use the same versions)
+  - shellcheck
+  - yamllint
+  - ansible-lint
+  # system / security / identity
+  - restic
+  - fwupd
+  - lynis
+  - yubikey-manager        # ykman
+  - pcscd                  # smart-card daemon (ykman, age-plugin-yubikey)
+  - libfido2-1             # FIDO2 security keys (ed25519-sk SSH keys)
+
+# Login shell for your user. Empty = leave unchanged. e.g. /usr/bin/zsh
+user_shell: ""
+
+# =============================================================================
+# Security (phase 2)
+# =============================================================================
+unattended_upgrades: true
+
+ufw_enable: true           # default deny incoming / allow outgoing
+# Inbound openings are opt-in. Add per machine in local.yml, e.g.
+#   - { port: "53317", proto: tcp, comment: LocalSend }
+#   - { port: "53317", proto: udp, comment: LocalSend }
+ufw_rules: []
+
+# =============================================================================
+# Hardware (phase 2, physical machines only; skipped in VMs/containers)
+# =============================================================================
+install_bluetooth: true
+install_ubuntu_drivers: true   # `ubuntu-drivers install` (e.g. NVIDIA), Ubuntu only
+
+# =============================================================================
+# Docker (vendor apt repo)
+# =============================================================================
+install_docker: true       # also adds you to the `docker` group (root-equivalent)
+# NB: ports published by Docker bypass ufw. Bind to 127.0.0.1 for local-only services.
+
+# =============================================================================
+# mise: written to /etc/mise/config.toml (owned by this repo). Personal additions
+# belong in ~/.config/mise/config.toml (your dotfiles).
+#
+# Every tool is pinned to a reviewed version with an explicit backend:
+#   - aqua backends verify checksums, and cosign/SLSA/GitHub attestations where published
+#   - explicit backends stop a registry change from silently switching to a plugin
+#     (e.g. neovim's default backend is a third-party vfox plugin)
+# Upgrading: `./bootstrap.sh upgrade` lists newer releases; review, bump here, re-provision.
+# =============================================================================
+mise_settings:
+  aqua.cosign: true
+  aqua.slsa: true
+  aqua.minisign: true
+  aqua.github_attestations: true
+  github.github_attestations: true
+  github.slsa: true
+
+mise_tools:
+  "aqua:twpayne/chezmoi": "2.75.0"           # needed before dotfiles exist, so it lives here
+  "aqua:neovim/neovim": "0.13.0"
+  "aqua:tree-sitter/tree-sitter": "0.27.3"   # nvim-treesitter
+  "aqua:jesseduffield/lazygit": "0.68.0"
+  "aqua:jesseduffield/lazydocker": "0.25.2"
+  "aqua:starship/starship": "1.28.0"
+  "aqua:junegunn/fzf": "0.76.0"              # apt's is too old for `fzf --zsh`
+  "aqua:eza-community/eza": "0.23.5"
+  "aqua:ajeetdsouza/zoxide": "0.11.0"
+  "aqua:dandavison/delta": "0.24.0"
+  "aqua:atuinsh/atuin": "18.28.0"
+  "aqua:zellij-org/zellij": "0.46.1"
+  "aqua:mikefarah/yq": "4.55.1"              # apt's `yq` is a different program
+  "aqua:astral-sh/uv": "0.13.17"
+  "aqua:gitleaks/gitleaks": "8.30.1"         # secret scanning (pre-commit hook + CI)
+  "aqua:pre-commit/pre-commit": "4.7.0"
+  "aqua:rhysd/actionlint": "1.7.12"          # GitHub Actions linting (hook + CI)
+  "aqua:zizmorcore/zizmor": "1.33.1"         # GitHub Actions security audit (hook + CI)
+  # secrets (phase 4)
+  "aqua:bitwarden/clients": "2026.11.2"      # `bw`
+  "aqua:getsops/sops": "3.13.3"
+  "aqua:FiloSottile/age": "1.4.0"
+  "github:str4d/age-plugin-yubikey": "0.6.0" # not in aqua; github backend checks attestations if published
+
+# =============================================================================
+# Desktop (phase 2, graphical machines only)
+# =============================================================================
+# auto = only when the default systemd target is graphical.target; true/false to force.
+workstation_desktop: auto
+
+desktop_packages:
+  # system-integrated GUI tools
+  - gnome-tweaks
+  - gnome-disk-utility
+  - wl-clipboard
+  - xclip
+  - flatpak
+  # printing + scanning (cupsd listens on localhost only; ufw denies inbound)
+  - cups
+  - sane-utils
+  - sane-airscan           # driverless (eSCL/WSD) network scanners
+  # audio: the distro's PipeWire stack
+  - pipewire-audio
+  - wireplumber
+  - libspa-0.2-bluetooth   # Bluetooth audio for PipeWire
+  # fonts
+  - fonts-inter
+  - fonts-noto-core        # Noto Sans / Serif
+  - fonts-noto-cjk
+  - fonts-noto-color-emoji
+
+# Codecs, unrar and Microsoft core fonts (Ubuntu only). Installing it requires
+# accepting Microsoft's core fonts EULA; setting accept_mscorefonts_eula is that acceptance.
+install_ubuntu_restricted_extras: true
+accept_mscorefonts_eula: false
+
+# Not packaged by apt/mise/flatpak: pinned GitHub release, verified against SHA-256.txt.
+nerd_fonts_version: v3.5.1
+nerd_fonts:
+  - JetBrainsMono
+
+# Flathub app IDs. "verified" = Flathub-verified publisher (the vendor or upstream
+# project). Unverified apps are community-maintained wrappers of the vendor's binary;
+# acceptable, but know that's who you're trusting. Re-check:
+#   curl -s https://flathub.org/api/v2/verification/<id>/status
+flatpak_apps:
+  # dev
+  - com.usebruno.Bruno                 # verified
+  - io.beekeeperstudio.Studio          # NOT verified (community)
+  - org.kde.kate                       # verified (Flathub/KDE)
+  # productivity / comms
+  - com.bitwarden.desktop              # verified
+  - md.obsidian.Obsidian               # verified
+  - com.slack.Slack                    # NOT verified (community)
+  - org.libreoffice.LibreOffice        # verified
+  # system
+  - org.localsend.localsend_app        # verified; receiving needs ufw_rules for 53317
+  - com.github.tchx84.Flatseal         # verified
+  - com.mattjakeman.ExtensionManager   # verified
+  - io.missioncenter.MissionCenter     # verified
+  - org.remmina.Remmina                # verified
+  # media
+  - org.videolan.VLC                   # NOT verified (community)
+  - com.github.PintaProject.Pinta      # verified
+
+# Ghostty: auto = apt when the distro has a candidate (checked, not assumed), else
+# the Snap (the repo's one Snap exception; Ghostty isn't on Flathub). Or force apt / snap.
+ghostty_method: auto
+
+install_chrome: true       # Google's signed apt repo (amd64 only)
+install_cloudflare_warp: true
+install_wireshark: true    # apt (needs packet-capture privileges); adds you to `wireshark`
+
+# GNOME Shell extensions INSTALLED from extensions.gnome.org (compatible version for
+# the running Shell). Enabling/disabling them is a user preference -> chezmoi.
+gnome_extensions:
+  - tilingshell@ferrarodomenico.com
+  - caffeine@patapon.info
+  - blur-my-shell@aunetx
+
+# =============================================================================
+# Extras: one-off additions without writing a role
+# =============================================================================
+extra_packages: []
+
+# Third-party apt repos. Keys: name, key_url, key_path, key_fingerprints (required),
+# dearmor, line | sources, packages. Needs explicit approval per AGENTS.md.
+extra_apt_repos: []
+
+# =============================================================================
+# Phase 4: secrets
+# =============================================================================
+secrets_file: secrets/workstation.sops.yaml
+ubuntu_pro_enable: true
+ubuntu_pro_token_env: UBUNTU_PRO_TOKEN     # key in the sops file
+
+# =============================================================================
+# Phase 5: personalization
+# =============================================================================
+# Anything `chezmoi init` accepts: "user", "user/repo", URL. Empty = "<gh login>/dotfiles".
+dotfiles_repo: "{{ lookup('env', 'DOTFILES_REPO') }}"

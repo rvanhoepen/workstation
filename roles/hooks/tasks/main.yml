@@ -1,0 +1,14 @@
+---
+# Install this repo's git hooks (gitleaks, shellcheck, ...) from .pre-commit-config.yaml.
+# pre-commit and gitleaks come from mise (mise_tools).
+- name: Check this checkout is a git repo
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/.git"
+  register: repo_git
+
+- name: Install pre-commit git hooks
+  ansible.builtin.command: mise exec -- pre-commit install --install-hooks
+  args:
+    chdir: "{{ playbook_dir }}"
+    creates: "{{ playbook_dir }}/.git/hooks/pre-commit"
+  when: repo_git.stat.exists

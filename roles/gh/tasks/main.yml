@@ -1,0 +1,16 @@
+---
+# GitHub CLI from its vendor repo. Paths and fingerprints from
+# https://github.com/cli/cli/blob/trunk/docs/install_linux.md
+- name: GitHub CLI
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo:
+      name: github-cli
+      key_url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+      key_path: /usr/share/keyrings/githubcli-archive-keyring.gpg
+      key_fingerprints:
+        - 2C6106201985B60E6C7AC87323F3D4EA75716059
+        - 7F38BBB59D064DBCB3D84D725612B36462313325
+      line: "deb [arch={{ deb_arch }} signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main"
+      packages: [gh]

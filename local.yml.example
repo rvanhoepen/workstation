@@ -1,0 +1,12 @@
+---
+# Copy to local.yml (gitignored) for per-machine overrides.
+# bootstrap.sh picks it up automatically.
+
+# workstation_desktop: false
+# install_docker: false
+# install_cloudflare_warp: false
+# user_shell: /usr/bin/zsh
+# ufw_rules:
+#   - { port: "22", proto: tcp, comment: SSH }
+# extra_packages:
+#   - virt-manager
