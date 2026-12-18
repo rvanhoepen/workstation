@@ -1,0 +1,66 @@
+---
+# Ubuntu Pro attachment (Ubuntu only, phase 4). The token arrives as an environment
+# variable from `sops exec-env` and is handed to `pro` via a root-only 0600 file
+# that is removed even if attaching fails. It never appears on a command line or in logs.
+- name: Check for the Ubuntu Pro client
+  ansible.builtin.stat:
+    path: /usr/bin/pro
+  register: pro_bin
+
+- name: Ubuntu Pro client missing
+  ansible.builtin.debug:
+    msg: "/usr/bin/pro not found (package ubuntu-pro-client); skipping Ubuntu Pro."
+  when: not pro_bin.stat.exists
+
+- name: Attach Ubuntu Pro
+  when: pro_bin.stat.exists
+  block:
+    - name: Read Ubuntu Pro status
+      ansible.builtin.command: pro status --format json
+      register: pro_status
+      changed_when: false
+      check_mode: false
+
+    - name: Attach if not attached
+      when: not (pro_status.stdout | from_json).attached
+      block:
+        - name: Require token
+          ansible.builtin.assert:
+            that: lookup('env', ubuntu_pro_token_env) | length > 0
+            fail_msg: "{{ ubuntu_pro_token_env }} is not in the decrypted secrets file."
+            quiet: true
+          no_log: true
+
+        - name: Private temp file for the attach config
+          become: true
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .pro-attach.yaml
+          register: pro_attach_tmp
+
+        - name: Write attach config (root, 0600)
+          become: true
+          ansible.builtin.copy:
+            content: "token: {{ lookup('env', ubuntu_pro_token_env) }}\n"
+            dest: "{{ pro_attach_tmp.path }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+          diff: false
+
+        - name: Attach with pro
+          become: true
+          ansible.builtin.command:
+            argv: [pro, attach, --attach-config, "{{ pro_attach_tmp.path }}"]
+          changed_when: true
+          no_log: true
+
+      always:
+        - name: Remove attach config
+          become: true
+          ansible.builtin.file:
+            path: "{{ pro_attach_tmp.path }}"
+            state: absent
+          when: pro_attach_tmp.path is defined
+          no_log: true

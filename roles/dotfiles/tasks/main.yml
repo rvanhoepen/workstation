@@ -1,0 +1,61 @@
+---
+# Phase 5. chezmoi (installed by mise) owns all user configuration.
+# Non-interactive: if your chezmoi templates prompt, run `chezmoi init <repo>` once
+# by hand; after that this role just runs `chezmoi update`.
+# chezmoi reports conflicts with locally modified files instead of overwriting them
+# (--no-tty makes it fail rather than guess).
+- name: Check for an existing chezmoi source dir
+  ansible.builtin.stat:
+    path: "{{ ansible_env.HOME }}/.local/share/chezmoi/.git"
+  register: chezmoi_src
+
+- name: Check GitHub CLI auth (optional; only used to derive the default repo)
+  ansible.builtin.command: gh auth status --hostname github.com
+  register: gh_auth
+  changed_when: false
+  check_mode: false
+  # Not logged in is a normal state, not an error.
+  failed_when: false
+
+- name: Resolve default dotfiles repo from GitHub login
+  ansible.builtin.command: gh api user --jq .login
+  register: gh_login
+  changed_when: false
+  check_mode: false
+  when:
+    - not chezmoi_src.stat.exists
+    - dotfiles_repo | length == 0
+    - gh_auth.rc == 0
+
+- name: Set dotfiles repo
+  ansible.builtin.set_fact:
+    _dotfiles_repo: >-
+      {{ dotfiles_repo if dotfiles_repo | length > 0
+         else ((gh_login.stdout ~ '/dotfiles') if (gh_login.stdout | default('')) | length > 0 else '') }}
+
+- name: No dotfiles repo
+  ansible.builtin.fail:
+    msg: >-
+      No dotfiles repo: set DOTFILES_REPO=<user/repo or URL>, or log in first
+      (./bootstrap.sh identity) to default to <github login>/dotfiles.
+  when: not chezmoi_src.stat.exists and _dotfiles_repo | length == 0
+
+- name: Initialise and apply dotfiles with chezmoi
+  ansible.builtin.command:
+    argv: [mise, exec, --, chezmoi, init, --apply, --no-tty, "{{ _dotfiles_repo }}"]
+    chdir: "{{ ansible_env.HOME }}"
+  when: not chezmoi_src.stat.exists
+  changed_when: true
+
+- name: Update and apply dotfiles with chezmoi
+  ansible.builtin.command:
+    argv: [mise, exec, --, chezmoi, update, --apply, --no-tty]
+    chdir: "{{ ansible_env.HOME }}"
+  when: chezmoi_src.stat.exists
+  register: chezmoi_update
+  changed_when: "'Already up to date' not in chezmoi_update.stdout"
+
+- name: Install tools declared in your dotfiles' mise config
+  ansible.builtin.include_role:
+    name: mise
+    tasks_from: install.yml
