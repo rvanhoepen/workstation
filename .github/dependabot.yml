@@ -1,0 +1,22 @@
+---
+# Dependabot: GitHub Actions only (keeps SHA pins, updates the version comment).
+# Everything else (mise pins, Nerd Fonts, CI's mise binary) is Renovate's job;
+# see renovate.json. The two never manage the same dependency.
+#
+# Docker base images are deliberately NOT managed: integration tests use the
+# official distro tags (ubuntu:24.04, debian:12, ...) unpinned, so the weekly run
+# tests what a fresh install gets today. Pinning digests would hide exactly the
+# upstream changes the scheduled run is meant to catch.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+    labels: [dependencies, github-actions]

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Pins Dependabot can't see. GitHub Actions stay with Dependabot (.github/dependabot.yml). No automerge: every bump is reviewed and must pass CI.",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["custom.regex"],
+  "automerge": false,
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "mise tools pinned in group_vars/all.yml (\"aqua:owner/repo\": \"x.y.z\")",
+      "managerFilePatterns": ["/^group_vars/all\\.yml$/"],
+      "matchStrings": ["\"(?:aqua|github):(?<depName>[\\w.-]+/[\\w.-]+)\": \"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Nerd Fonts release",
+      "managerFilePatterns": ["/^group_vars/all\\.yml$/"],
+      "matchStrings": ["nerd_fonts_version: (?<currentValue>v\\S+)"],
+      "depNameTemplate": "ryanoasis/nerd-fonts",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "mise binary used by CI",
+      "managerFilePatterns": ["/^tests/ci-install-mise\\.sh$/"],
+      "matchStrings": ["MISE_VERSION=\"(?<currentValue>v[^\"]+)\""],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "bitwarden/clients is a monorepo; only cli-v* tags are the bw CLI",
+      "matchDepNames": ["bitwarden/clients"],
+      "extractVersion": "^cli-v(?<version>.+)$"
+    },
+    {
+      "description": "Security-sensitive tooling: never group, always reviewed individually",
+      "matchDepNames": [
+        "getsops/sops", "FiloSottile/age", "str4d/age-plugin-yubikey",
+        "bitwarden/clients", "gitleaks/gitleaks", "zizmorcore/zizmor", "twpayne/chezmoi", "jdx/mise"
+      ],
+      "labels": ["dependencies", "security-sensitive"]
+    }
+  ]
+}

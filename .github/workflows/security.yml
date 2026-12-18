@@ -1,0 +1,61 @@
+---
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"  # weekly, Monday 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Local pre-commit hooks can be skipped (--no-verify); this can't.
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # scan the full history, not just the tip
+          persist-credentials: false
+
+      - name: Install mise (pinned, signature-verified)
+        run: tests/ci-install-mise.sh
+
+      - name: Install PyYAML (reads tool pins from group_vars)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+
+      - name: gitleaks (redacted output)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tests/lint.sh security-gitleaks
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise (pinned, signature-verified)
+        run: tests/ci-install-mise.sh
+
+      - name: Install PyYAML (reads tool pins from group_vars)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+
+      - name: zizmor (GitHub Actions security audit)
+        env:
+          GH_TOKEN: ${{ github.token }}  # read-only; enables online audits (e.g. known-vulnerable actions)
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tests/lint.sh security-zizmor

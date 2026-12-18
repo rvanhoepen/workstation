@@ -1,0 +1,40 @@
+---
+name: lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same apt packages the workstation installs (base_packages). /usr/bin goes
+      # first so the runner's preinstalled pipx Ansible doesn't shadow apt's.
+      - name: Install apt linters
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck yamllint ansible ansible-lint python3-yaml
+          echo /usr/bin >> "$GITHUB_PATH"
+
+      - name: Install mise (pinned, signature-verified)
+        run: tests/ci-install-mise.sh
+
+      - name: Lint (shellcheck, yamllint, syntax, ansible-lint, actionlint)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # read-only; avoids API rate limits when mise resolves tools
+        run: tests/lint.sh lint

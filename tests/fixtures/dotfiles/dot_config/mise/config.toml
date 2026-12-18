@@ -1,0 +1,3 @@
+# Fixture: a user-level tool declared by "dotfiles", to prove phase 5 installs it.
+[tools]
+"aqua:sharkdp/hyperfine" = "1.19.0"
