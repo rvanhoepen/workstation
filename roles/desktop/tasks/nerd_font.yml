@@ -1,0 +1,61 @@
+---
+# Pinned release (nerd_fonts_version), verified against the release's SHA-256.txt.
+# Re-downloads only when the pinned version changes.
+- name: "Paths | {{ font }}"
+  ansible.builtin.set_fact:
+    _font_dir: "{{ ansible_env.HOME }}/.local/share/fonts/NerdFonts/{{ font }}"
+    _font_base: "https://github.com/ryanoasis/nerd-fonts/releases/download/{{ nerd_fonts_version }}"
+
+- name: "Read installed version | {{ font }}"
+  ansible.builtin.slurp:
+    src: "{{ _font_dir }}/.version"
+  register: _font_installed
+  # Absent on first install; treated as "not installed".
+  failed_when: false
+
+- name: "Install pinned version | {{ font }}"
+  when: (_font_installed.content | default('') | b64decode | trim) != nerd_fonts_version
+  block:
+    - name: "Temp dir | {{ font }}"
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .font
+      register: _font_tmp
+
+    - name: "Download and verify checksum | {{ font }}"
+      ansible.builtin.get_url:
+        url: "{{ _font_base }}/{{ font }}.tar.xz"
+        dest: "{{ _font_tmp.path }}/{{ font }}.tar.xz"
+        checksum: "sha256:{{ _font_base }}/SHA-256.txt"
+        mode: "0600"
+
+    - name: "Replace previous version | {{ font }}"
+      ansible.builtin.file:
+        path: "{{ _font_dir }}"
+        state: absent
+
+    - name: "Font dir | {{ font }}"
+      ansible.builtin.file:
+        path: "{{ _font_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: "Extract | {{ font }}"
+      ansible.builtin.unarchive:
+        src: "{{ _font_tmp.path }}/{{ font }}.tar.xz"
+        dest: "{{ _font_dir }}"
+        remote_src: true
+
+    - name: "Record version | {{ font }}"
+      ansible.builtin.copy:
+        content: "{{ nerd_fonts_version }}\n"
+        dest: "{{ _font_dir }}/.version"
+        mode: "0644"
+      notify: Refresh font cache
+
+  always:
+    - name: "Remove temp dir | {{ font }}"
+      ansible.builtin.file:
+        path: "{{ _font_tmp.path }}"
+        state: absent
+      when: _font_tmp.path is defined

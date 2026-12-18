@@ -1,0 +1,24 @@
+---
+# apt rather than Flatpak: capturing needs the setuid/capability-enabled dumpcap.
+- name: Allow non-root packet capture
+  become: true
+  ansible.builtin.debconf:
+    name: wireshark-common
+    question: wireshark-common/install-setuid
+    value: "true"
+    vtype: boolean
+
+- name: Install Wireshark
+  become: true
+  ansible.builtin.apt:
+    name: wireshark
+    state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Add user to wireshark group (takes effect after re-login)
+  become: true
+  ansible.builtin.user:
+    name: "{{ ansible_user_id }}"
+    groups: wireshark
+    append: true

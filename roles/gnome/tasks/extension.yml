@@ -1,0 +1,54 @@
+---
+# extensions.gnome.org is the canonical source but publishes no checksums or
+# signatures; integrity relies on HTTPS (documented exception in AGENTS.md).
+- name: "Query extensions.gnome.org for a compatible release | {{ ext_uuid }}"
+  ansible.builtin.uri:
+    url: "https://extensions.gnome.org/extension-info/?uuid={{ ext_uuid | urlencode }}&shell_version={{ gnome_shell_major }}"
+    status_code: [200, 404]
+  register: ego_info
+  check_mode: false  # read-only GET
+
+- name: "Not compatible | {{ ext_uuid }}"
+  ansible.builtin.debug:
+    msg: "{{ ext_uuid }} has no release compatible with GNOME Shell {{ gnome_shell_major }}; skipping."
+  when: ego_info.status == 404
+
+- name: "Install / update | {{ ext_uuid }}"
+  when: ego_info.status == 200
+  block:
+    - name: "Read installed metadata | {{ ext_uuid }}"
+      ansible.builtin.slurp:
+        src: "{{ gnome_ext_dir }}/{{ ext_uuid }}/metadata.json"
+      register: ext_meta
+      # Absent when not installed yet; treated as "not installed".
+      failed_when: false
+
+    # Only replaces an older copy of the same extension (no user data lives in the
+    # extension dir; its settings are in dconf). A newer local copy is left alone.
+    - name: "Download and unpack | {{ ext_uuid }}"
+      when: >-
+        ext_meta.content is not defined or
+        ((ext_meta.content | b64decode | from_json).version | default(0) | int) < (ego_info.json.version | int)
+      block:
+        - name: "Remove older version | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
+            state: absent
+
+        - name: "Create dir | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
+            state: directory
+            mode: "0755"
+
+        - name: "Unpack | {{ ext_uuid }}"
+          ansible.builtin.unarchive:
+            src: "https://extensions.gnome.org{{ ego_info.json.download_url }}"
+            dest: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
+            remote_src: true
+
+        - name: "Compile settings schemas | {{ ext_uuid }}"
+          ansible.builtin.command:
+            argv: [glib-compile-schemas, "{{ gnome_ext_dir }}/{{ ext_uuid }}/schemas"]
+            removes: "{{ gnome_ext_dir }}/{{ ext_uuid }}/schemas"
+          changed_when: true

@@ -1,0 +1,17 @@
+---
+# Cloudflare WARP from its vendor repo (paths match https://pkg.cloudflareclient.com/).
+# Cloudflare does not publish the key fingerprint; this one was pinned on review
+# (trust on first use). If Cloudflare rotates the key, verify the new one out-of-band
+# before updating it here.
+- name: Cloudflare WARP
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo:
+      name: cloudflare-client
+      key_url: https://pkg.cloudflareclient.com/pubkey.gpg
+      key_path: /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+      key_fingerprints: [C068A2B5771775193CBE1F2F6E2DD2174FA1C3BA]
+      dearmor: true
+      line: "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ {{ distro_codename }} main"
+      packages: [cloudflare-warp]

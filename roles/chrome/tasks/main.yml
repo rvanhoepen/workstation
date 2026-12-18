@@ -1,0 +1,33 @@
+---
+# Google Chrome from Google's signed apt repo (amd64 only).
+# The google-chrome-stable package manages this exact file itself ("automatically
+# configured"), so we write byte-for-byte what it writes. That way the package and
+# this role agree and neither creates a duplicate source.
+- name: Google Chrome
+  ansible.builtin.include_role:
+    name: apt_repo
+  vars:
+    apt_repo:
+      name: google-chrome
+      key_url: https://dl.google.com/linux/linux_signing_key.pub
+      key_path: /usr/share/keyrings/google-chrome.gpg
+      key_fingerprints: [EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796]
+      dearmor: true
+      sources: |
+        ### THIS FILE IS AUTOMATICALLY CONFIGURED ###
+        # Changes to this file will not be preserved.
+        # This file will not be recreated if removed.
+        X-Repolib-Name: Google Chrome
+        Types: deb
+        URIs: https://dl.google.com/linux/chrome-stable/deb/
+        Suites: stable
+        Components: main
+        Architectures: amd64
+        Signed-By: /usr/share/keyrings/google-chrome.gpg
+      packages: [google-chrome-stable]
+  when: deb_arch == 'amd64'
+
+- name: Chrome unavailable on this architecture
+  ansible.builtin.debug:
+    msg: "Google Chrome is only published for amd64; skipping on {{ deb_arch }}."
+  when: deb_arch != 'amd64'

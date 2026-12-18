@@ -1,0 +1,37 @@
+---
+# Ghostty is in apt from Ubuntu 26.04 and isn't on Flathub (https://ghostty.org/docs/install/binary).
+#   auto = apt if the distro packages it, otherwise the Snap (built with Ghostty's own CI scripts).
+#   apt / snap = force
+# The Snap fallback is this repo's ONLY Snap use (documented exception in AGENTS.md).
+- name: Check apt for a ghostty package
+  ansible.builtin.command: apt-cache policy ghostty
+  register: ghostty_policy
+  changed_when: false
+
+- name: Choose install method
+  ansible.builtin.set_fact:
+    _ghostty_method: >-
+      {{ ghostty_method if ghostty_method != 'auto'
+         else ('apt' if ('Candidate:' in ghostty_policy.stdout and 'Candidate: (none)' not in ghostty_policy.stdout) else 'snap') }}
+
+- name: Install Ghostty (apt)
+  become: true
+  ansible.builtin.apt:
+    name: ghostty
+    state: present
+  when: _ghostty_method == 'apt'
+
+- name: Install Ghostty (snap)
+  when: _ghostty_method == 'snap'
+  block:
+    - name: Ensure snapd
+      become: true
+      ansible.builtin.apt:
+        name: snapd
+        state: present
+
+    - name: Install ghostty snap
+      become: true
+      community.general.snap:
+        name: ghostty
+        classic: true

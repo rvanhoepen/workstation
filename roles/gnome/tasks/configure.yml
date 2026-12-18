@@ -1,0 +1,14 @@
+---
+# Included from main.yml only when GNOME Shell is installed.
+# Ansible owns extension INSTALLATION only. Which extensions are enabled/disabled
+# is a GNOME user preference and belongs to chezmoi (see README: "GNOME").
+- name: Set GNOME facts
+  ansible.builtin.set_fact:
+    gnome_shell_major: "{{ gnome_shell_version_cmd.stdout | regex_search('(\\d+)', '\\1') | first }}"
+    gnome_ext_dir: "{{ ansible_env.HOME }}/.local/share/gnome-shell/extensions"
+
+- name: Install extensions
+  ansible.builtin.include_tasks: extension.yml
+  loop: "{{ gnome_extensions }}"
+  loop_control:
+    loop_var: ext_uuid

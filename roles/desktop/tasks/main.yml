@@ -1,0 +1,61 @@
+---
+- name: Install desktop packages and fonts (apt)
+  become: true
+  ansible.builtin.apt:
+    name: "{{ desktop_packages }}"
+    state: present
+
+- name: Ubuntu restricted extras skipped (EULA not accepted)
+  ansible.builtin.debug:
+    msg: >-
+      ubuntu-restricted-extras installs ttf-mscorefonts-installer, which requires accepting
+      Microsoft's core fonts EULA. Set accept_mscorefonts_eula: true to install it.
+  when: distro_id == 'ubuntu' and install_ubuntu_restricted_extras | bool and not accept_mscorefonts_eula | bool
+
+- name: Ubuntu restricted extras (codecs, unrar, Microsoft core fonts)
+  when: distro_id == 'ubuntu' and install_ubuntu_restricted_extras | bool and accept_mscorefonts_eula | bool
+  block:
+    - name: Preseed EULA acceptance (set by accept_mscorefonts_eula)
+      become: true
+      ansible.builtin.debconf:
+        name: ttf-mscorefonts-installer
+        question: msttcorefonts/accepted-mscorefonts-eula
+        value: "true"
+        vtype: select
+
+    - name: Install ubuntu-restricted-extras
+      become: true
+      ansible.builtin.apt:
+        name: ubuntu-restricted-extras
+        state: present
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+
+- name: Printing (CUPS)
+  become: true
+  ansible.builtin.systemd:
+    name: cups
+    enabled: true
+    state: started
+  when: ansible_service_mgr == 'systemd' and 'cups' in desktop_packages
+
+- name: Add Flathub remote (system-wide)
+  become: true
+  community.general.flatpak_remote:
+    name: flathub
+    flatpakrepo_url: https://dl.flathub.org/repo/flathub.flatpakrepo
+    state: present
+
+- name: Install Flatpak apps
+  become: true
+  community.general.flatpak:
+    name: "{{ flatpak_apps }}"
+    remote: flathub
+    state: present
+  when: flatpak_apps | length > 0
+
+- name: Nerd Fonts
+  ansible.builtin.include_tasks: nerd_font.yml
+  loop: "{{ nerd_fonts }}"
+  loop_control:
+    loop_var: font
