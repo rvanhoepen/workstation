@@ -552,7 +552,8 @@ EOF
   for n in home office; do
     expect_file "$d/workstation-$n.nmconnection" root:root 600
   done
-  sudo grep -qxFf <(printf 'psk=%s\n' "$PSK") "$d/workstation-home.nmconnection" || fail "psk not written"
+  # Pattern on stdin: sudo closes inherited fds (no <(...)), and the PSK stays out of argv.
+  printf 'psk=%s\n' "$PSK" | sudo grep -qxFf - "$d/workstation-home.nmconnection" || fail "psk not written"
   { sudo grep -qx 'ssid=CI Home' "$d/workstation-home.nmconnection" && sudo grep -qx 'key-mgmt=sae' "$d/workstation-office.nmconnection" \
     && sudo grep -qx 'hidden=true' "$d/workstation-office.nmconnection" && sudo grep -qx 'autoconnect-priority=100' "$d/workstation-home.nmconnection"; } \
     || fail "profile content wrong"
