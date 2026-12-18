@@ -1,0 +1,16 @@
+---
+# ansible-lint config. Same version in hooks and CI (Ubuntu 24.04 apt package).
+profile: production
+
+exclude_paths:
+  - .github/
+  - secrets/
+
+# Playbooks only use collections bundled in Debian/Ubuntu's `ansible` package.
+offline: true
+
+skip_list:
+  # Roles pass `apt_repo: {...}` to the apt_repo helper role. The variable is
+  # prefixed with the name of the role that consumes it; ansible-lint 6.x only
+  # checks against the calling role.
+  - var-naming[no-role-prefix]

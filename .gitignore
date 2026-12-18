@@ -1,0 +1,63 @@
+# --- This repo ------------------------------------------------------------------
+# per-machine overrides (may contain hostnames, tokens, ...)
+local.yml
+*.retry
+
+# --- Secrets: never commit ------------------------------------------------------
+# env files (keep examples)
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!*.env.example
+
+# keys and certificates
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.csr
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+!*.pub
+
+# credential / token files
+.netrc
+.npmrc
+.pypirc
+*.kdbx
+credentials.json
+*credentials*.json
+service-account*.json
+*.tfvars
+*.tfstate
+*.tfstate.*
+.vault_pass*
+.vault-password*
+vault_pass*.txt
+secrets.y*ml
+*.secret
+*.secrets
+
+# age identities (private keys). Encrypted *.age / *.sops.* files ARE safe to commit.
+keys.txt
+*.agekey
+age-key*.txt
+age-identity*.txt
+age-yubikey-identity*.txt
+
+# --- Noise ----------------------------------------------------------------------
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

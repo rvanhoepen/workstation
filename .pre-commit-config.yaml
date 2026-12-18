@@ -1,0 +1,71 @@
+# Hooks run tools this repo already installs (apt: shellcheck, yamllint,
+# ansible-lint, ansible; mise: gitleaks, actionlint, zizmor) via `language: system`,
+# so pre-commit never installs a second copy of anything. mise tools run through
+# `mise exec`, which resolves the versions pinned in /etc/mise/config.toml.
+# The one third-party hook repo is pinned to a commit SHA (tags can be moved).
+# CI runs the same checks (tests/lint.sh): hooks can be skipped locally, CI can't.
+#
+#   pre-commit run --all-files     # all hooks
+#   tests/lint.sh                  # everything CI's lint + security workflows run
+---
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: mise exec -- gitleaks git --pre-commit --redact --staged --verbose
+        language: system
+        pass_filenames: false
+
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+
+      - id: yamllint
+        name: yamllint
+        entry: yamllint --strict
+        language: system
+        types: [yaml]
+
+      - id: ansible-syntax
+        name: ansible-playbook --syntax-check
+        entry: ansible-playbook --syntax-check provision.yml personalize.yml secrets.yml upgrade.yml
+        language: system
+        pass_filenames: false
+        files: \.(ya?ml|j2)$
+
+      - id: ansible-lint
+        name: ansible-lint
+        entry: ansible-lint
+        language: system
+        pass_filenames: false
+        files: \.(ya?ml|j2)$
+
+      - id: actionlint
+        name: actionlint
+        entry: mise exec -- actionlint
+        language: system
+        pass_filenames: false
+        files: ^\.github/workflows/
+
+      - id: zizmor
+        name: zizmor (offline)
+        entry: mise exec -- zizmor --persona regular --offline .github/workflows
+        language: system
+        pass_filenames: false
+        files: ^\.github/workflows/
