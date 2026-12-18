@@ -28,8 +28,9 @@ expect_fail() {
   local desc=$1 marker=$2; shift 2
   [[ -n $marker ]] || fail "$desc: expect_fail needs a non-empty marker"
   if "$@" >"$OUT" 2>&1; then tail -30 "$OUT" >&2; fail "$desc: expected failure, got success"; fi
-  # Whitespace-insensitive: Ansible's YAML output wraps long messages.
-  tr -s '[:space:]' ' ' <"$OUT" | grep -qF -- "$marker" || { tail -30 "$OUT" >&2; fail "$desc: failed, but not with '$marker'"; }
+  # Whitespace-insensitive (Ansible's YAML output wraps long messages) and undoes
+  # YAML single-quote escaping ('' -> ').
+  tr -s '[:space:]' ' ' <"$OUT" | sed "s/''/'/g" | grep -qF -- "$marker" || { tail -30 "$OUT" >&2; fail "$desc: failed, but not with '$marker'"; }
   ok "$desc"
 }
 

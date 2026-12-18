@@ -80,11 +80,13 @@ phase_fail() {
     tail -30 "$log" >&2; fail "./bootstrap.sh $* succeeded, expected failure '$marker'"
   fi
   # Whitespace-insensitive: Ansible's YAML output wraps long messages.
-  tr -s '[:space:]' ' ' <"$log" | grep -qF -- "$marker" || { tail -30 "$log" >&2; fail "./bootstrap.sh $* failed, but not with '$marker'"; }
+  norm_log "$log" | grep -qF -- "$marker" || { tail -30 "$log" >&2; fail "./bootstrap.sh $* failed, but not with '$marker'"; }
 }
 
 # logged LOG TEXT: TEXT appears in LOG, ignoring how Ansible wrapped the message.
-logged() { tr -s '[:space:]' ' ' <"$1" | grep -qF -- "$2"; }
+# Also undoes YAML single-quote escaping ('' -> '), used when a message contains ': '.
+norm_log() { tr -s '[:space:]' ' ' <"$1" | sed "s/''/'/g"; }
+logged() { norm_log "$1" | grep -qF -- "$2"; }
 
 recap() { grep -A1 'PLAY RECAP' "$1" | tail -1; }
 
