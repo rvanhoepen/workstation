@@ -1,0 +1,32 @@
+---
+# Driven by tests/regression/apt_keyring.sh: runs the real apt_repo tasks against
+# disposable keyrings. mode=verify: verify_keyring.yml only. mode=role: the whole
+# role with a pre-existing or file:// key and no source/packages.
+- name: Keyring verification (apt_repo)
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Verify one keyring
+      ansible.builtin.include_role:
+        name: apt_repo
+        tasks_from: verify_keyring.yml
+      vars:
+        apt_repo:
+          name: regression
+          key_fingerprints: "{{ required }}"
+          key_fingerprints_rotation: "{{ rotation | default([]) }}"
+        _keyring_file: "{{ keyring }}"
+        _keyring_what: downloaded
+        _apt_key_home: "{{ gnupg_home }}"
+      when: mode == 'verify'
+
+    - name: Whole role
+      ansible.builtin.include_role:
+        name: apt_repo
+      vars:
+        apt_repo:
+          name: regression
+          key_url: "{{ key_url }}"
+          key_path: "{{ key_path }}"
+          key_fingerprints: "{{ required }}"
+      when: mode == 'role'

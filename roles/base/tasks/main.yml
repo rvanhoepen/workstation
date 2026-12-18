@@ -12,6 +12,7 @@
   ansible.builtin.apt:
     name: "{{ base_packages }}"
     state: present
+  register: base_pkgs
 
 - name: Ensure /etc/apt/keyrings exists
   become: true
@@ -22,11 +23,19 @@
     group: root
     mode: "0755"
 
-- name: Ensure ~/.local/bin exists
+# User files: create what's missing, never replace what exists. An existing dir
+# keeps its mode; an existing fd/bat that isn't our exact symlink is reported only.
+- name: Check ~/.local/bin
+  ansible.builtin.stat:
+    path: "{{ ansible_env.HOME }}/.local/bin"
+  register: local_bin_dir
+
+- name: Create ~/.local/bin
   ansible.builtin.file:
     path: "{{ ansible_env.HOME }}/.local/bin"
     state: directory
     mode: "0755"
+  when: not local_bin_dir.stat.exists
 
 - name: Check for Debian-renamed binaries
   ansible.builtin.stat:
@@ -41,7 +50,7 @@
   loop: [fd, bat]
   register: local_bin_existing
 
-- name: Symlink fd / bat to their usual names (never replaces a file we didn't create)
+- name: Symlink fd / bat to their usual names (only where nothing exists yet)
   ansible.builtin.file:
     src: "{{ item.stat.path }}"
     dest: "{{ ansible_env.HOME }}/.local/bin/{{ _short }}"
@@ -52,7 +61,21 @@
   loop: "{{ renamed_bins.results | selectattr('stat.exists') | list }}"
   loop_control:
     label: "{{ item.stat.path }}"
-  when: not _existing.stat.exists or _existing.stat.islnk
+  # Missing: create. Already our exact link: nothing to do (reported ok).
+  when: not _existing.stat.exists or (_existing.stat.islnk and _existing.stat.lnk_target == item.stat.path)
+
+- name: Existing fd / bat left alone
+  ansible.builtin.debug:
+    msg: >-
+      ~/.local/bin/{{ _short }} already exists and isn't a symlink to {{ item.stat.path }};
+      left unchanged. Remove it yourself if you want this repo's link.
+  vars:
+    _short: "{{ {'fdfind': 'fd', 'batcat': 'bat'}[item.stat.path | basename] }}"
+    _existing: "{{ local_bin_existing.results | selectattr('item', 'equalto', _short) | first }}"
+  loop: "{{ renamed_bins.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.stat.path }}"
+  when: _existing.stat.exists and not (_existing.stat.islnk and _existing.stat.lnk_target == item.stat.path)
 
 - name: Set login shell
   become: true

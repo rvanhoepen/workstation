@@ -1,0 +1,7 @@
+---
+# Synthetic machine profile (tests only).
+ghostty_method: auto
+backup_enable: true
+backup_repository: /home/tester/restic-repo
+backup_paths: ["~/backup-src"]
+backup_retention: {keep_last: 3}

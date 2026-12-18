@@ -31,7 +31,8 @@
     name: pcscd.socket
     enabled: true
     state: started
-  when: ansible_service_mgr == 'systemd'
+  # Check mode on a fresh machine: pcscd is only "would be installed".
+  when: ansible_service_mgr == 'systemd' and not (ansible_check_mode and base_pkgs is changed)
 
 - name: Firewall (ufw)
   when: ufw_enable | bool

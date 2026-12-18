@@ -3,6 +3,11 @@
 # SECURITY: ports published with `docker run -p` are inserted into iptables ahead of
 # ufw's rules and are reachable from the network even when ufw denies them. Bind to
 # 127.0.0.1 (`-p 127.0.0.1:8080:80`) for local-only services.
+- name: Check for an existing Docker install
+  ansible.builtin.stat:
+    path: /usr/bin/dockerd
+  register: _dockerd_pre
+
 - name: Docker CE
   ansible.builtin.include_role:
     name: apt_repo
@@ -12,6 +17,7 @@
       key_url: "https://download.docker.com/linux/{{ distro_id }}/gpg"
       key_path: /etc/apt/keyrings/docker.asc
       key_fingerprints: [9DC858229FC7DD38854AE2D88D81803C0EBFCD88]
+      release_url: "https://download.docker.com/linux/{{ distro_id }}/dists/{{ distro_codename }}/Release"
       line: "deb [arch={{ deb_arch }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/{{ distro_id }} {{ distro_codename }} stable"
       packages:
         - docker-ce
@@ -27,6 +33,13 @@
     name: "{{ ansible_user_id }}"
     groups: docker
     append: true
+  # Check mode on a fresh machine: the docker group doesn't exist yet.
+  when: not ansible_check_mode or _dockerd_pre.stat.exists
+
+- name: Check for the Docker daemon
+  ansible.builtin.stat:
+    path: /usr/bin/dockerd
+  register: _dockerd
 
 - name: Enable docker service
   become: true
@@ -34,4 +47,5 @@
     name: docker
     enabled: true
     state: started
-  when: ansible_service_mgr == 'systemd'
+  # Check mode on a fresh machine: Docker is only "would be installed".
+  when: ansible_service_mgr == 'systemd' and _dockerd.stat.exists

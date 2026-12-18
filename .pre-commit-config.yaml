@@ -1,7 +1,8 @@
 # Hooks run tools this repo already installs (apt: shellcheck, yamllint,
 # ansible-lint, ansible; mise: gitleaks, actionlint, zizmor) via `language: system`,
-# so pre-commit never installs a second copy of anything. mise tools run through
-# `mise exec`, which resolves the versions pinned in /etc/mise/config.toml.
+# so pre-commit never installs a second copy of anything. mise tools run as
+# `mise exec <backend>@<pin>` with auto-install off: the pins equal group_vars
+# (checked by tests/lint.sh), and no other mise config is installed as a side effect.
 # The one third-party hook repo is pinned to a commit SHA (tags can be moved).
 # CI runs the same checks (tests/lint.sh): hooks can be skipped locally, CI can't.
 #
@@ -26,9 +27,19 @@ repos:
     hooks:
       - id: gitleaks
         name: gitleaks (staged changes)
-        entry: mise exec -- gitleaks git --pre-commit --redact --staged --verbose
+        # Explicit pin (checked against group_vars by tests/lint.sh), no auto-install:
+        # a bare `mise exec --` would load and auto-install whatever mise config is active.
+        entry: env MISE_EXEC_AUTO_INSTALL=false mise exec aqua:gitleaks/gitleaks@8.30.1 -- gitleaks git --pre-commit --redact --staged --verbose
         language: system
         pass_filenames: false
+
+      # Structural check that secret files are really encrypted (no key needed).
+      # Default-deny under secrets/; plaintext under an encrypted-looking name fails.
+      - id: check-secrets
+        name: secret files are encrypted (structure)
+        entry: /usr/bin/python3 scripts/check-secrets.py  # system Python (python3-yaml)
+        language: system
+        files: (^|/)secrets/|\.sops\.(ya?ml|json)$|\.age$|(^|/)\.sops\.yaml
 
       - id: shellcheck
         name: shellcheck
@@ -44,7 +55,7 @@ repos:
 
       - id: ansible-syntax
         name: ansible-playbook --syntax-check
-        entry: ansible-playbook --syntax-check provision.yml personalize.yml secrets.yml upgrade.yml
+        entry: ansible-playbook --syntax-check provision.yml personalize.yml configure-secrets.yml upgrade.yml backup.yml
         language: system
         pass_filenames: false
         files: \.(ya?ml|j2)$
@@ -58,14 +69,14 @@ repos:
 
       - id: actionlint
         name: actionlint
-        entry: mise exec -- actionlint
+        entry: env MISE_EXEC_AUTO_INSTALL=false mise exec aqua:rhysd/actionlint@1.7.12 -- actionlint
         language: system
         pass_filenames: false
         files: ^\.github/workflows/
 
       - id: zizmor
         name: zizmor (offline)
-        entry: mise exec -- zizmor --persona regular --offline .github/workflows
+        entry: env MISE_EXEC_AUTO_INSTALL=false mise exec aqua:zizmorcore/zizmor@1.33.1 -- zizmor --persona regular --offline .github/workflows
         language: system
         pass_filenames: false
         files: ^\.github/workflows/

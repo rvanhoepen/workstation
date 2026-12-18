@@ -1,0 +1,20 @@
+---
+# All off / empty: backups need explicit configuration (private config or local.yml).
+backup_enable: false
+backup_repository: ""        # e.g. /mnt/backup/restic, sftp:nas:/restic, s3:..., rest:https://...
+backup_paths: []             # e.g. ["~"]
+backup_excludes:
+  - "~/.cache"
+  - "~/.local/share/Trash"
+  - "~/.local/share/mise/installs"
+  - "~/.local/share/containers"
+  - "~/.var/app/*/cache"
+  - "~/snap/*/common/.cache"
+  - "node_modules"
+  - ".venv"
+  - "target"
+backup_retention: {}         # e.g. {keep_daily: 7, keep_weekly: 4, keep_monthly: 12}; empty = never forget
+backup_timer_enable: false
+backup_schedule: daily
+backup_check_schedule: weekly
+backup_init: false           # -e backup_init=true creates the restic repository once

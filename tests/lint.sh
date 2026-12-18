@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Static + security checks. Same script locally and in CI.
-#   tests/lint.sh [lint|security|all]     default: all
+#   tests/lint.sh [lint|security|regression|all]     default: all
 #   (security-gitleaks / security-zizmor run one scanner; used by CI jobs)
+#   regression: tests/regression/*.sh, cheap isolated tests (no full OS install)
 #
 # Tools: shellcheck, yamllint, ansible-lint, ansible from apt (base_packages);
 # actionlint, zizmor, gitleaks via mise at the versions pinned in group_vars/all.yml
@@ -10,6 +11,10 @@
 # Set GH_TOKEN to enable zizmor's online audits (CI passes the read-only job token).
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# System tools first (apt linters, /usr/bin/python3 with python3-yaml), not user
+# runtimes such as a mise-managed Python. CI does the same.
+export PATH="/usr/bin:$PATH"
 
 MODE="${1:-all}"
 failures=()
@@ -29,11 +34,23 @@ mx() { local spec=$1; shift; mise exec "${spec}@$(pin "$spec")" -- "$@"; }
 
 shell_scripts() { git ls-files -z -- '*.sh' | xargs -0 -r printf '%s\n'; }
 
+# pre-commit hooks name mise tools with explicit versions; they must equal the pins.
+hook_pins() {
+  local spec ok=0
+  for spec in aqua:gitleaks/gitleaks aqua:rhysd/actionlint aqua:zizmorcore/zizmor; do
+    grep -qF "$spec@$(pin "$spec") --" .pre-commit-config.yaml || { echo "pre-commit: $spec is not at $(pin "$spec")"; ok=1; }
+  done
+  return $ok
+}
+
 lint() {
   # shellcheck disable=SC2046  # word splitting of the file list is intended
   run shellcheck shellcheck $(shell_scripts)
   run yamllint yamllint --strict .
-  run "ansible syntax" ansible-playbook --syntax-check provision.yml personalize.yml secrets.yml upgrade.yml
+  run "ansible syntax" ansible-playbook --syntax-check provision.yml personalize.yml configure-secrets.yml upgrade.yml backup.yml
+  run "python syntax" python3 -m py_compile scripts/*.py roles/*/files/*.py roles/*/filter_plugins/*.py
+  run "secret files (structure, no key needed)" python3 scripts/check-secrets.py
+  run "pre-commit hook pins match group_vars" hook_pins
   run ansible-lint ansible-lint
   run actionlint mx aqua:rhysd/actionlint actionlint
 }
@@ -49,13 +66,22 @@ zizmor_scan() {
   fi
 }
 
+regression() {
+  local t
+  for t in tests/regression/*.sh; do
+    [[ $t == */lib.sh ]] && continue
+    run "regression: $(basename "$t" .sh)" bash "$t"
+  done
+}
+
 case "$MODE" in
   lint) lint ;;
+  regression) regression ;;
   security) gitleaks_scan; zizmor_scan ;;
   security-gitleaks) gitleaks_scan ;;
   security-zizmor) zizmor_scan ;;
-  all) lint; gitleaks_scan; zizmor_scan ;;
-  *) echo "usage: $0 [lint|security|security-gitleaks|security-zizmor|all]" >&2; exit 2 ;;
+  all) lint; regression; gitleaks_scan; zizmor_scan ;;
+  *) echo "usage: $0 [lint|regression|security|security-gitleaks|security-zizmor|all]" >&2; exit 2 ;;
 esac
 
 if ((${#failures[@]})); then

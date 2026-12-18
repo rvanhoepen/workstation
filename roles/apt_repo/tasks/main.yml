@@ -7,146 +7,204 @@
 #       name: docker                     # sources.list.d file name (no extension)
 #       key_url: https://.../gpg
 #       key_path: /etc/apt/keyrings/docker.asc   # must match the vendor's docs
-#       key_fingerprints: [9DC8...]      # REQUIRED: full fingerprints, from the vendor's docs
+#       key_fingerprints: [9DC8...]      # REQUIRED: full PRIMARY-key fingerprints, all must be present
+#       key_fingerprints_rotation: []    # optional: extra primary keys tolerated during a documented
+#                                        #   vendor key rotation (comment why where you set it)
+#       release_url: https://.../dists/<suite>/Release   # checked before anything is installed
+#       optional: false                  # true: skip (with a warning) if the vendor has no repo
+#                                        #   for this release, instead of failing
 #       dearmor: false                   # true if key is ASCII-armored but key_path is binary .gpg
 #       line: "deb [signed-by=...] ..."  # one-line format  -> <name>.list
 #       sources: "Types: deb ..."        # OR deb822 format -> <name>.sources (verbatim)
 #       packages: [docker-ce]
 #
-# The key is downloaded as the user into a private temp dir, its fingerprints are
-# checked, and only then is it installed (root:root 0644). The installed key is
-# re-verified on every run, so a swapped key fails loudly instead of being trusted.
+# Key handling: downloaded as the user into a scratch GnuPG home, its PRIMARY keys
+# compared exactly against the authorised set (subkeys are fine), and only then
+# installed (root:root 0644). The installed keyring is re-verified on every run,
+# including owner and mode; an unexpected or tampered keyring fails the run and is
+# never replaced automatically.
 - name: "Require pinned key fingerprints | {{ apt_repo.name }}"
   ansible.builtin.assert:
     that: apt_repo.key_fingerprints | default([]) | length > 0
     fail_msg: "apt_repo '{{ apt_repo.name }}' has no key_fingerprints; pin them from the vendor's docs."
     quiet: true
 
-- name: "Signing key | {{ apt_repo.name }}"
+- name: "Check the vendor publishes this release | {{ apt_repo.name }}"
+  ansible.builtin.uri:
+    url: "{{ apt_repo.release_url }}"
+    status_code: [200, 403, 404]
+  register: _apt_release
+  check_mode: false  # read-only request
+  when: apt_repo.release_url is defined
+
+- name: "Vendor has no repo for this release | {{ apt_repo.name }}"
+  ansible.builtin.fail:
+    msg: >-
+      WORKSTATION_VENDOR_UNAVAILABLE: {{ apt_repo.name }} publishes no apt repo for
+      {{ distro_id }}/{{ distro_codename }} ({{ apt_repo.release_url }} -> HTTP {{ _apt_release.status }}).
+      Disable it for this machine, or wait for the vendor to support this release.
+  when:
+    - apt_repo.release_url is defined
+    - _apt_release.status != 200
+    - not apt_repo.optional | default(false) | bool
+
+- name: "Skipping unavailable optional repo | {{ apt_repo.name }}"
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ apt_repo.name }} has no apt repo for {{ distro_id }}/{{ distro_codename }}
+      (HTTP {{ _apt_release.status }}); skipped.
+  when: apt_repo.release_url is defined and _apt_release.status != 200
+
+- name: "Configure repo | {{ apt_repo.name }}"
+  when: apt_repo.release_url is not defined or _apt_release.status == 200
   block:
-    # Scratch GnuPG home so the user's keyring is never read or modified.
-    - name: "Scratch dir | {{ apt_repo.name }}"
-      ansible.builtin.tempfile:
-        state: directory
-        suffix: .aptkey
-      register: _apt_key_tmp
-      changed_when: false
-      check_mode: false
-
-    - name: "Check for installed key | {{ apt_repo.name }}"
-      ansible.builtin.stat:
-        path: "{{ apt_repo.key_path }}"
-      register: _apt_key_stat
-
-    - name: "Fetch, verify and install key | {{ apt_repo.name }}"
-      when: not _apt_key_stat.stat.exists
+    - name: "Signing key | {{ apt_repo.name }}"
       block:
-        - name: "Download key | {{ apt_repo.name }}"
-          ansible.builtin.get_url:
-            url: "{{ apt_repo.key_url }}"
-            dest: "{{ _apt_key_tmp.path }}/key"
-            mode: "0600"
-
-        - name: "Read downloaded key fingerprints | {{ apt_repo.name }}"
-          ansible.builtin.command:
-            argv: [gpg, --homedir, "{{ _apt_key_tmp.path }}", --show-keys, --with-colons, "{{ _apt_key_tmp.path }}/key"]
-          register: _apt_key_new
-          changed_when: false
-
-        - name: "Verify downloaded key | {{ apt_repo.name }}"
-          ansible.builtin.assert:
-            that: >-
-              apt_repo.key_fingerprints | difference(_apt_key_new.stdout_lines | select('match', '^fpr:')
-              | map('split', ':') | map(attribute=9) | list) | length == 0
-            fail_msg: "{{ apt_repo.name }}: downloaded key lacks the pinned fingerprints {{ apt_repo.key_fingerprints }}. Refusing to install it."
-            quiet: true
-
-        - name: "Keyring dir | {{ apt_repo.name }}"
-          become: true
-          ansible.builtin.file:
-            path: "{{ apt_repo.key_path | dirname }}"
+        # Scratch GnuPG home so the user's keyring is never read or modified.
+        # Created in check mode too: a private temp dir, removed in `always`.
+        - name: "Scratch dir | {{ apt_repo.name }}"
+          ansible.builtin.tempfile:
             state: directory
-            owner: root
-            group: root
-            mode: "0755"
+            suffix: .aptkey
+          register: _apt_key_tmp
+          changed_when: false
+          check_mode: false
 
-        - name: "Dearmor key | {{ apt_repo.name }}"
-          ansible.builtin.command:
-            argv:
-              - gpg
-              - --homedir
-              - "{{ _apt_key_tmp.path }}"
-              - --batch
-              - --dearmor
-              - --output
-              - "{{ _apt_key_tmp.path }}/key.gpg"
-              - "{{ _apt_key_tmp.path }}/key"
-            creates: "{{ _apt_key_tmp.path }}/key.gpg"
-          when: apt_repo.dearmor | default(false) | bool
+        - name: "Check for installed key | {{ apt_repo.name }}"
+          ansible.builtin.stat:
+            path: "{{ apt_repo.key_path }}"
+            follow: false
+          register: _apt_key_stat
 
-        - name: "Install key | {{ apt_repo.name }}"
-          become: true
-          ansible.builtin.copy:
-            src: "{{ _apt_key_tmp.path }}/{{ 'key.gpg' if apt_repo.dearmor | default(false) | bool else 'key' }}"
-            dest: "{{ apt_repo.key_path }}"
-            remote_src: true
-            owner: root
-            group: root
-            mode: "0644"
+        - name: "Fetch, verify and install key | {{ apt_repo.name }}"
+          when: not _apt_key_stat.stat.exists
+          block:
+            # Into the scratch dir only, so check mode can verify the real key too.
+            - name: "Download key | {{ apt_repo.name }}"
+              ansible.builtin.get_url:
+                url: "{{ apt_repo.key_url }}"
+                dest: "{{ _apt_key_tmp.path }}/key"
+                mode: "0600"
+              check_mode: false
 
-    - name: "Read installed key fingerprints | {{ apt_repo.name }}"
-      ansible.builtin.command:
-        argv: [gpg, --homedir, "{{ _apt_key_tmp.path }}", --show-keys, --with-colons, "{{ apt_repo.key_path }}"]
-      register: _apt_key_installed
-      changed_when: false
-      check_mode: false
-      # In check mode on a fresh machine the key was never written; there is nothing to read.
-      failed_when: _apt_key_installed.rc != 0 and not ansible_check_mode
+            - name: "Verify downloaded key | {{ apt_repo.name }}"
+              ansible.builtin.include_tasks: verify_keyring.yml
+              vars:
+                _keyring_file: "{{ _apt_key_tmp.path }}/key"
+                _keyring_what: downloaded
+                _apt_key_home: "{{ _apt_key_tmp.path }}"
 
-    - name: "Verify installed key | {{ apt_repo.name }}"
-      ansible.builtin.assert:
-        that: >-
-          apt_repo.key_fingerprints | difference(_apt_key_installed.stdout_lines | select('match', '^fpr:')
-          | map('split', ':') | map(attribute=9) | list) | length == 0
-        fail_msg: >-
-          {{ apt_repo.key_path }} lacks the pinned fingerprints {{ apt_repo.key_fingerprints }}.
-          It may be stale or tampered with. Inspect it by hand; this repo won't overwrite it.
-        quiet: true
-      when: _apt_key_installed.rc == 0
+            - name: "Keyring dir | {{ apt_repo.name }}"
+              become: true
+              ansible.builtin.file:
+                path: "{{ apt_repo.key_path | dirname }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
 
-  always:
-    - name: "Remove scratch dir | {{ apt_repo.name }}"
-      ansible.builtin.file:
-        path: "{{ _apt_key_tmp.path }}"
-        state: absent
-      changed_when: false
-      check_mode: false
-      when: _apt_key_tmp.path is defined
+            - name: "Dearmor key | {{ apt_repo.name }}"
+              ansible.builtin.command:
+                argv:
+                  - gpg
+                  - --homedir
+                  - "{{ _apt_key_tmp.path }}"
+                  - --batch
+                  - --dearmor
+                  - --output
+                  - "{{ _apt_key_tmp.path }}/key.gpg"
+                  - "{{ _apt_key_tmp.path }}/key"
+                creates: "{{ _apt_key_tmp.path }}/key.gpg"
+              when: apt_repo.dearmor | default(false) | bool
+              check_mode: false  # writes only into the private scratch dir (removed in `always`)
 
-- name: "Apt source (one-line) | {{ apt_repo.name }}"
-  become: true
-  ansible.builtin.apt_repository:
-    repo: "{{ apt_repo.line }}"
-    filename: "{{ apt_repo.name }}"
-    state: present
-  when: apt_repo.line is defined
+            - name: "Install key | {{ apt_repo.name }}"
+              become: true
+              ansible.builtin.copy:
+                src: "{{ _apt_key_tmp.path }}/{{ 'key.gpg' if apt_repo.dearmor | default(false) | bool else 'key' }}"
+                dest: "{{ apt_repo.key_path }}"
+                remote_src: true
+                owner: root
+                group: root
+                mode: "0644"
+              # Check mode: the key isn't written, so there's nothing installed to re-verify below.
+              register: _apt_key_installed_now
 
-- name: "Apt source (deb822) | {{ apt_repo.name }}"
-  become: true
-  ansible.builtin.copy:
-    content: "{{ apt_repo.sources }}"
-    dest: "/etc/apt/sources.list.d/{{ apt_repo.name }}.sources"
-    owner: root
-    group: root
-    mode: "0644"
-  register: _apt_sources_file
-  when: apt_repo.sources is defined
+        - name: "Check installed key owner and mode | {{ apt_repo.name }}"
+          ansible.builtin.stat:
+            path: "{{ apt_repo.key_path }}"
+            follow: false
+          register: _apt_key_final
 
-# apt_repository refreshes the cache itself; a new deb822 file needs a refresh here.
-- name: "Packages | {{ apt_repo.name }}"
-  become: true
-  ansible.builtin.apt:
-    name: "{{ apt_repo.packages }}"
-    state: present
-    update_cache: "{{ _apt_sources_file is changed }}"
-  when: apt_repo.packages | default([]) | length > 0
+        - name: "Verify installed key owner and mode | {{ apt_repo.name }}"
+          ansible.builtin.assert:
+            that:
+              - _apt_key_final.stat.isreg
+              - _apt_key_final.stat.pw_name == 'root'
+              - _apt_key_final.stat.gr_name == 'root'
+              - not _apt_key_final.stat.wgrp
+              - not _apt_key_final.stat.woth
+            fail_msg: >-
+              WORKSTATION_APT_KEY_REJECTED: {{ apt_repo.key_path }} must be a regular root:root file
+              that only root can write (found {{ _apt_key_final.stat.pw_name | default('?') }}:{{ _apt_key_final.stat.gr_name | default('?') }}
+              mode {{ _apt_key_final.stat.mode | default('?') }}{{ '' if _apt_key_final.stat.isreg | default(false) else ', not a regular file' }}).
+              Not changed automatically; inspect it by hand.
+            quiet: true
+          when: _apt_key_final.stat.exists
+
+        - name: "Verify installed key | {{ apt_repo.name }}"
+          ansible.builtin.include_tasks: verify_keyring.yml
+          vars:
+            _keyring_file: "{{ apt_repo.key_path }}"
+            _keyring_what: installed
+            _apt_key_home: "{{ _apt_key_tmp.path }}"
+          when: _apt_key_final.stat.exists
+
+      always:
+        - name: "Remove scratch dir | {{ apt_repo.name }}"
+          ansible.builtin.file:
+            path: "{{ _apt_key_tmp.path }}"
+            state: absent
+          changed_when: false
+          check_mode: false
+          when: _apt_key_tmp.path is defined
+
+    - name: "Apt source (one-line) | {{ apt_repo.name }}"
+      become: true
+      ansible.builtin.apt_repository:
+        repo: "{{ apt_repo.line }}"
+        filename: "{{ apt_repo.name }}"
+        state: present
+      register: _apt_source_line
+      when: apt_repo.line is defined
+
+    - name: "Apt source (deb822) | {{ apt_repo.name }}"
+      become: true
+      ansible.builtin.copy:
+        content: "{{ apt_repo.sources }}"
+        dest: "/etc/apt/sources.list.d/{{ apt_repo.name }}.sources"
+        owner: root
+        group: root
+        mode: "0644"
+      register: _apt_sources_file
+      when: apt_repo.sources is defined
+
+    # In check mode a NEW repo isn't really added, so apt can't resolve its packages.
+    - name: "Packages can't be simulated yet | {{ apt_repo.name }}"
+      ansible.builtin.debug:
+        msg: "Check mode: would install {{ apt_repo.packages }} from the new {{ apt_repo.name }} repo (not simulated: the repo isn't configured yet)."
+      when:
+        - ansible_check_mode
+        - apt_repo.packages | default([]) | length > 0
+        - _apt_source_line is changed or _apt_sources_file is changed
+
+    # apt_repository refreshes the cache itself; a new deb822 file needs a refresh here.
+    - name: "Packages | {{ apt_repo.name }}"
+      become: true
+      ansible.builtin.apt:
+        name: "{{ apt_repo.packages }}"
+        state: present
+        update_cache: "{{ _apt_sources_file is changed }}"
+      when:
+        - apt_repo.packages | default([]) | length > 0
+        - not (ansible_check_mode and (_apt_source_line is changed or _apt_sources_file is changed))

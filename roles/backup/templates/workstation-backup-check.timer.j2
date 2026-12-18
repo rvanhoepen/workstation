@@ -1,0 +1,11 @@
+# Managed by the workstation repo (roles/backup).
+[Unit]
+Description=Scheduled backup integrity check
+
+[Timer]
+OnCalendar={{ backup_check_schedule }}
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

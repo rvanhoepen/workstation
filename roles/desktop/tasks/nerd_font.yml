@@ -1,61 +1,161 @@
 ---
-# Pinned release (nerd_fonts_version), verified against the release's SHA-256.txt.
-# Re-downloads only when the pinned version changes.
+# Pinned release (nerd_fonts_version), verified against a checksum REVIEWED AND
+# PINNED IN THIS REPO (nerd_fonts_sha256), not one fetched next to the artifact.
+# Transactional: download -> verify -> list-check -> extract into a staging dir ->
+# validate -> swap. The previous version stays in place until the new one is ready
+# and is restored if the swap fails. Only a dir carrying our .version marker is ever
+# replaced; anything else at that path is reported and left alone.
 - name: "Paths | {{ font }}"
   ansible.builtin.set_fact:
+    _font_root: "{{ ansible_env.HOME }}/.local/share/fonts/NerdFonts"
     _font_dir: "{{ ansible_env.HOME }}/.local/share/fonts/NerdFonts/{{ font }}"
-    _font_base: "https://github.com/ryanoasis/nerd-fonts/releases/download/{{ nerd_fonts_version }}"
+    # Same filesystem (atomic rename), outside the dirs fontconfig scans.
+    _font_stage: "{{ ansible_env.HOME }}/.local/share/workstation-staging/fonts"
+    _font_url: "https://github.com/ryanoasis/nerd-fonts/releases/download/{{ nerd_fonts_version }}/{{ font }}.tar.xz"
+
+- name: "Inspect existing install | {{ font }}"
+  ansible.builtin.stat:
+    path: "{{ _font_dir }}"
+    follow: false
+  register: _font_existing
 
 - name: "Read installed version | {{ font }}"
   ansible.builtin.slurp:
     src: "{{ _font_dir }}/.version"
   register: _font_installed
-  # Absent on first install; treated as "not installed".
+  # Absent = not installed by this repo (or not at all).
   failed_when: false
+
+- name: "Refuse to replace an unmanaged dir | {{ font }}"
+  ansible.builtin.fail:
+    msg: >-
+      {{ _font_dir }} exists but wasn't installed by this repo (no .version marker).
+      Not touching it; remove or rename it yourself to let this repo manage {{ font }}.
+  when: _font_existing.stat.exists and _font_installed.content is not defined
+
+- name: "Require a pinned checksum | {{ font }}"
+  ansible.builtin.assert:
+    that: nerd_fonts_sha256[font] | default('') is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      nerd_fonts_sha256 has no reviewed checksum for {{ font }} ({{ nerd_fonts_version }}).
+      Take it from the release's SHA-256.txt, check it against an independent download, and pin it.
+    quiet: true
 
 - name: "Install pinned version | {{ font }}"
   when: (_font_installed.content | default('') | b64decode | trim) != nerd_fonts_version
   block:
+    - name: "Would install (check mode) | {{ font }}"
+      ansible.builtin.debug:
+        msg: "Check mode: would install {{ font }} {{ nerd_fonts_version }} (download not simulated)."
+      when: ansible_check_mode
+
+    # Created only if missing: an existing dir keeps its owner/mode.
+    - name: "Check font root | {{ font }}"
+      ansible.builtin.stat:
+        path: "{{ _font_root }}"
+      register: _font_root_stat
+
+    - name: "Create font root | {{ font }}"
+      ansible.builtin.file:
+        path: "{{ _font_root }}"
+        state: directory
+        mode: "0755"
+      when: not ansible_check_mode and not _font_root_stat.stat.exists
+
     - name: "Temp dir | {{ font }}"
       ansible.builtin.tempfile:
         state: directory
         suffix: .font
       register: _font_tmp
+      when: not ansible_check_mode
 
-    - name: "Download and verify checksum | {{ font }}"
+    - name: "Download and verify pinned checksum | {{ font }}"
       ansible.builtin.get_url:
-        url: "{{ _font_base }}/{{ font }}.tar.xz"
+        url: "{{ _font_url }}"
         dest: "{{ _font_tmp.path }}/{{ font }}.tar.xz"
-        checksum: "sha256:{{ _font_base }}/SHA-256.txt"
+        checksum: "sha256:{{ nerd_fonts_sha256[font] }}"
         mode: "0600"
+      when: not ansible_check_mode
 
-    - name: "Replace previous version | {{ font }}"
-      ansible.builtin.file:
-        path: "{{ _font_dir }}"
-        state: absent
+    - name: "List archive | {{ font }}"
+      ansible.builtin.command:
+        argv: [tar, -tvJf, "{{ _font_tmp.path }}/{{ font }}.tar.xz"]
+      register: _font_listing
+      changed_when: false
+      when: not ansible_check_mode
 
-    - name: "Font dir | {{ font }}"
+    # Only plain files with plain names: no paths, no '..', no links or devices.
+    - name: "Check archive contents are safe | {{ font }}"
+      ansible.builtin.assert:
+        that:
+          - _font_listing.stdout_lines | length > 0
+          - _font_listing.stdout_lines | reject('match', '^-') | list | length == 0
+          - _font_listing.stdout_lines | map('split') | map('last') | reject('match', '^[A-Za-z0-9._ -]+$') | list | length == 0
+          - _font_listing.stdout_lines | select('search', '\.(ttf|otf)$') | list | length > 0
+        fail_msg: "{{ font }}.tar.xz has unexpected entries (paths, links or no fonts); not installing it."
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: "Staging dir | {{ font }}"
       ansible.builtin.file:
-        path: "{{ _font_dir }}"
-        state: directory
+        path: "{{ _font_stage }}/{{ font }}"
+        state: "{{ item }}"
         mode: "0755"
+      loop: [absent, directory]
+      when: not ansible_check_mode
 
-    - name: "Extract | {{ font }}"
+    - name: "Extract into staging | {{ font }}"
       ansible.builtin.unarchive:
         src: "{{ _font_tmp.path }}/{{ font }}.tar.xz"
-        dest: "{{ _font_dir }}"
+        dest: "{{ _font_stage }}/{{ font }}"
         remote_src: true
+      when: not ansible_check_mode
 
-    - name: "Record version | {{ font }}"
+    - name: "Record version in staging | {{ font }}"
       ansible.builtin.copy:
         content: "{{ nerd_fonts_version }}\n"
-        dest: "{{ _font_dir }}/.version"
+        dest: "{{ _font_stage }}/{{ font }}/.version"
         mode: "0644"
-      notify: Refresh font cache
+      when: not ansible_check_mode
+
+    - name: "Swap in the new version | {{ font }}"
+      when: not ansible_check_mode
+      block:
+        - name: "Keep the previous version aside | {{ font }}"
+          ansible.builtin.command:
+            argv: [mv, -T, "{{ _font_dir }}", "{{ _font_stage }}/{{ font }}.previous"]
+          changed_when: true
+          when: _font_existing.stat.exists
+
+        - name: "Move staging into place | {{ font }}"
+          ansible.builtin.command:
+            argv: [mv, -T, "{{ _font_stage }}/{{ font }}", "{{ _font_dir }}"]
+          changed_when: true
+          notify: Refresh font cache
+
+      rescue:
+        - name: "Restore the previous version | {{ font }}"
+          ansible.builtin.command:
+            argv: [mv, -T, "{{ _font_stage }}/{{ font }}.previous", "{{ _font_dir }}"]
+            removes: "{{ _font_stage }}/{{ font }}.previous"
+          changed_when: true
+
+        - name: "Swap failed | {{ font }}"
+          ansible.builtin.fail:
+            msg: "Installing {{ font }} {{ nerd_fonts_version }} failed; the previous version was restored."
+
+    - name: "Remove the previous version | {{ font }}"
+      ansible.builtin.file:
+        path: "{{ _font_stage }}/{{ font }}.previous"
+        state: absent
+      when: not ansible_check_mode
 
   always:
-    - name: "Remove temp dir | {{ font }}"
+    - name: "Remove temp and staging dirs | {{ font }}"
       ansible.builtin.file:
-        path: "{{ _font_tmp.path }}"
+        path: "{{ item }}"
         state: absent
-      when: _font_tmp.path is defined
+      loop:
+        - "{{ _font_tmp.path | default('') }}"
+        - "{{ _font_stage }}/{{ font }}"
+      when: item | length > 0 and not ansible_check_mode

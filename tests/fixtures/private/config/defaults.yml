@@ -1,0 +1,4 @@
+---
+# Synthetic private defaults (tests only). Only fields in scripts/private_config.py SCHEMA.
+network_profiles_enable: true
+ubuntu_pro_enable: true

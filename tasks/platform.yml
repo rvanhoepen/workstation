@@ -4,9 +4,9 @@
   ansible.builtin.shell: |
     . /etc/os-release
     case " $ID $ID_LIKE " in
-      *" ubuntu "*) echo "ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME}" ;;
-      *" debian "*) echo "debian ${DEBIAN_CODENAME:-$VERSION_CODENAME}" ;;
-      *)            echo "unsupported unknown" ;;
+      *" ubuntu "*) echo "ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} $ID" ;;
+      *" debian "*) echo "debian ${DEBIAN_CODENAME:-$VERSION_CODENAME} $ID" ;;
+      *)            echo "unsupported unknown $ID" ;;
     esac
   register: distro_detect
   changed_when: false
@@ -25,6 +25,7 @@
   ansible.builtin.set_fact:
     distro_id: "{{ distro_detect.stdout.split()[0] }}"
     distro_codename: "{{ distro_detect.stdout.split()[1] }}"
+    distro_actual_id: "{{ distro_detect.stdout.split()[2] }}"
     deb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, 'unsupported') }}"
     is_desktop: >-
       {{ (systemd_target.stdout | default('') == 'graphical.target')
@@ -41,6 +42,32 @@
       This repo supports Debian/Ubuntu (and derivatives) on amd64/arm64.
     quiet: true
 
+# Support tiers (README "Platform support"): only claim what is actually tested.
+- name: Support tier
+  ansible.builtin.set_fact:
+    platform_tier: >-
+      {{ 'unsupported-release' if distro_codename not in (supported_codenames[distro_id] | default([]))
+         else ('best-effort' if distro_actual_id != distro_id
+         else ('experimental' if deb_arch != 'amd64'
+         else ('primary' if distro_id == 'ubuntu' else 'secondary'))) }}
+
+- name: Release not tested by this repo
+  ansible.builtin.assert:
+    that: platform_tier != 'unsupported-release' or workstation_allow_untested_release | bool
+    fail_msg: >-
+      {{ distro_id }}/{{ distro_codename }} is not a release this repo tests
+      ({{ supported_codenames }}). Set workstation_allow_untested_release: true to try anyway.
+    quiet: true
+
+- name: Support warning
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ distro_actual_id }}/{{ distro_codename }} {{ deb_arch }} is {{ platform_tier }} support:
+      {{ {'best-effort': 'a derivative; vendor repos, desktop and Snap behaviour may differ and are not CI-tested.',
+          'experimental': 'arm64 is not tested in CI.',
+          'unsupported-release': 'this release is not tested.'}[platform_tier] }}
+  when: platform_tier in ['best-effort', 'experimental', 'unsupported-release']
+
 - name: Summary
   ansible.builtin.debug:
-    msg: "{{ distro_id }}/{{ distro_codename }} {{ deb_arch }}, desktop={{ is_desktop }}, user={{ ansible_user_id }}"
+    msg: "{{ distro_id }}/{{ distro_codename }} {{ deb_arch }}, desktop={{ is_desktop }}, user={{ ansible_user_id }}, tier={{ platform_tier }}"

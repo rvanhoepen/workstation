@@ -1,0 +1,105 @@
+---
+# Wi-Fi profiles for NetworkManager from <private>/secrets/wifi.sops.yaml (phase 4).
+# bootstrap.sh decrypts and schema-checks the file and passes it as the environment
+# variable WORKSTATION_SECRET_WIFI ({"wifi_networks": [...]}); absent in check mode.
+#
+# - Only declared networks; files named workstation-<id>.nmconnection, root:root 0600.
+# - Portable: no interface name, no MAC address, DHCP.
+# - Existing profiles this repo didn't write are never touched: one with the same
+#   SSID or connection id is reported as a conflict and that network is skipped.
+# - Changed profiles are loaded with `nmcli connection load <file>` (no reload of
+#   other profiles, no activation, no disconnect). NetworkManager stores the
+#   passphrase in that root-only file; full-disk encryption protects it at rest.
+- name: Check for NetworkManager
+  ansible.builtin.stat:
+    path: "{{ network_profiles_dir }}"
+  register: _nm_dir
+
+- name: NetworkManager not installed
+  ansible.builtin.debug:
+    msg: "{{ network_profiles_dir }} not found (NetworkManager not installed); skipping Wi-Fi profiles."
+  when: not _nm_dir.stat.exists
+
+- name: Check mode without secrets
+  ansible.builtin.debug:
+    msg: "Check mode: Wi-Fi profiles are not simulated (secrets are never decrypted in check mode)."
+  when: _nm_dir.stat.exists and _wifi_networks | length == 0 and ansible_check_mode
+
+- name: Wi-Fi profiles
+  when: _nm_dir.stat.exists and _wifi_networks | length > 0
+  block:
+    - name: Find existing profiles that use the same SSID or connection id
+      become: true
+      ansible.builtin.find:
+        paths: "{{ network_profiles_dir }}"
+        patterns: "*.nmconnection"
+        contains: "^(ssid={{ item.ssid | regex_escape }}|id=workstation-{{ item.id }})$"
+        excludes: ["workstation-{{ item.id }}.nmconnection"]
+      loop: "{{ _wifi_networks }}"
+      loop_control:
+        label: "{{ item.id }}"
+      register: _wifi_conflicts
+      no_log: true  # SSIDs are private infrastructure details
+
+    # Loops below iterate over ids and paths only, so no secret can reach -v output.
+    - name: Conflicting existing profiles (left untouched)
+      ansible.builtin.debug:
+        msg: >-
+          CONFLICT: Wi-Fi network '{{ item }}' was skipped: an existing profile not managed
+          by this repo uses the same SSID or connection id. Remove or rename it yourself if
+          this repo should manage the network.
+      loop: "{{ _wifi_conflicts.results | selectattr('matched', 'gt', 0) | map(attribute='item.id') | list }}"
+
+    - name: Write Wi-Fi profiles (root, 0600)
+      become: true
+      ansible.builtin.template:
+        src: wifi.nmconnection.j2
+        dest: "{{ network_profiles_dir }}/workstation-{{ item.item.id }}.nmconnection"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ _wifi_conflicts.results | selectattr('matched', 'equalto', 0) | list }}"
+      loop_control:
+        label: "{{ item.item.id }}"
+      register: _wifi_written
+      no_log: true
+      diff: false
+
+    - name: Is NetworkManager running?
+      ansible.builtin.command:
+        argv: [systemctl, is-active, --quiet, NetworkManager]
+      register: _nm_active
+      changed_when: false
+      check_mode: false  # read-only
+      # Inactive (or no systemd, e.g. containers) is a normal state: profiles load on next start.
+      failed_when: false
+
+    - name: Load changed profiles (no activation)
+      become: true
+      ansible.builtin.command:
+        argv: [nmcli, connection, load, "{{ item }}"]
+      loop: "{{ _wifi_written.results | selectattr('changed') | map(attribute='dest') | list }}"
+      changed_when: true
+      when: _nm_active.rc == 0
+
+    - name: Profiles not loaded yet
+      ansible.builtin.debug:
+        msg: "NetworkManager is not running; changed profiles load when it starts."
+      when: _nm_active.rc != 0 and _wifi_written is changed
+
+    - name: List profiles written by this repo
+      become: true
+      ansible.builtin.find:
+        paths: "{{ network_profiles_dir }}"
+        patterns: "workstation-*.nmconnection"
+      register: _wifi_managed
+
+    - name: Managed profiles no longer declared (left in place)
+      ansible.builtin.debug:
+        msg: >-
+          {{ _stale | length }} profile(s) written by this repo are no longer declared:
+          {{ _stale | join(', ') }}. Remove with: sudo rm {{ network_profiles_dir }}/<file> && sudo nmcli connection reload
+      vars:
+        _declared: "{{ _wifi_networks | map(attribute='id') | map('regex_replace', '^(.*)$', 'workstation-\\1.nmconnection') | list }}"
+        _stale: "{{ _wifi_managed.files | map(attribute='path') | map('basename') | reject('in', _declared) | list }}"
+      when: _stale | length > 0

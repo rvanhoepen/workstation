@@ -1,0 +1,4 @@
+---
+gnome_shell_cmd: gnome-shell
+gnome_ego_url: https://extensions.gnome.org
+gnome_extensions_upgrade: false   # true only in upgrade.yml

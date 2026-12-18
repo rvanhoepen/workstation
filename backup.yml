@@ -1,0 +1,30 @@
+---
+# Optional backups. Run ONLY via `./bootstrap.sh backup`, which decrypts
+# <private>/secrets/backups.sops.yaml and passes it as WORKSTATION_SECRET_BACKUPS.
+# Separate from baseline provisioning: nothing is backed up or uploaded during it.
+- name: Backups
+  hosts: localhost
+  become: false
+  gather_facts: false
+
+  pre_tasks:
+    - name: Refuse to run outside ./bootstrap.sh backup
+      ansible.builtin.assert:
+        that: >-
+          lookup('env', 'WORKSTATION_SECRETS_LOADED') == '1'
+          or (ansible_check_mode and lookup('env', 'WORKSTATION_SECRETS_LOADED') == 'check-mode')
+        fail_msg: "WORKSTATION_SECRETS_GUARD: backup.yml must be run with ./bootstrap.sh backup."
+        quiet: true
+      tags: [always]
+
+    - name: Gather facts without environment variables
+      ansible.builtin.setup:
+        gather_subset: ["!all", "!min", "platform", "user", "distribution", "virtual", "service_mgr"]
+      tags: [always]
+
+    - name: Platform facts
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [always]
+
+  roles:
+    - { role: backup, tags: [backup] }

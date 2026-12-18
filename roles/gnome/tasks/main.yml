@@ -1,9 +1,11 @@
 ---
-# GNOME Shell extensions from extensions.gnome.org: installed per-user, only in a
-# version extensions.gnome.org lists as compatible with the installed Shell, and
-# updated when a newer compatible version is published.
+# GNOME Shell extensions from extensions.gnome.org, installed per user. Provisioning
+# installs missing ones (a release EGO lists as compatible with the running Shell);
+# upgrades happen only via upgrade.yml. Enabling/disabling is chezmoi's job, so each
+# extension can be left off; remove one from gnome_extensions to not install it.
 - name: Detect GNOME Shell version
-  ansible.builtin.command: gnome-shell --version
+  ansible.builtin.command:
+    argv: ["{{ gnome_shell_cmd }}", --version]
   register: gnome_shell_version_cmd
   changed_when: false
   check_mode: false
@@ -12,7 +14,7 @@
 
 - name: Install GNOME Shell extensions
   ansible.builtin.include_tasks: configure.yml
-  when: gnome_shell_version_cmd.rc == 0
+  when: gnome_shell_version_cmd.rc == 0 and gnome_extensions | length > 0
 
 - name: Not GNOME
   ansible.builtin.debug:

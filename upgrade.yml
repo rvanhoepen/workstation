@@ -1,7 +1,17 @@
 ---
-# Explicit upgrades. Provisioning installs pinned / current-state versions; this
-# playbook is the only thing that moves them forward. Expected to report changes.
-# Package upgrades within the installed release only: never a distribution release upgrade.
+# Explicit upgrades: the only thing that moves installed software forward.
+# Conservative by default:
+#   - apt: `apt-get upgrade` within the installed release. It never removes packages
+#     and holds back upgrades that need new dependencies; those are reported, not
+#     forced. NEVER a distribution release upgrade.
+#   - autoremove: only reported; runs only with -e upgrade_autoremove=true.
+#   - Flatpak: the system installation (where provisioning installs apps) only.
+#   - GNOME extensions installed by this repo: newer compatible releases.
+#   - Ghostty Snap: refreshed by snapd itself (its normal auto-refresh); reported here.
+#   - Pinned components (mise tools, Nerd Fonts) are REPORTED when newer releases
+#     exist; bump the pins in group_vars/all.yml after review. Old mise versions are
+#     never pruned (projects may still use them).
+#   - Never reboots; reports whether a reboot is required.
 - name: Upgrade
   hosts: localhost
   become: false
@@ -12,34 +22,145 @@
       tags: [always]
 
   tasks:
-    - name: Upgrade apt packages (within the current release)
+    - name: Upgrade apt packages (within the current release, no removals)
       become: true
       ansible.builtin.apt:
         update_cache: true
-        upgrade: dist
-        autoremove: true
+        upgrade: "yes"
       tags: [apt]
 
-    - name: Update Flatpak apps and runtimes
-      become: true
-      ansible.builtin.command: flatpak update --noninteractive --assumeyes
-      register: flatpak_update
-      changed_when: "'Nothing to do' not in flatpak_update.stdout"
-      when: is_desktop | bool
-      tags: [flatpak]
-
-    - name: Report mise tools with newer releases than the pins in mise_tools
-      ansible.builtin.command: mise outdated
-      args:
-        chdir: "{{ ansible_env.HOME }}"
-      register: mise_outdated
+    - name: Packages held back (need new dependencies or removals)
+      ansible.builtin.command:
+        argv: [apt-get, --simulate, upgrade]
+      register: _apt_held
       changed_when: false
-      check_mode: false
-      tags: [mise]
+      check_mode: false  # simulation only
+      tags: [apt]
 
-    - name: Show mise pins to review
+    - name: Report held-back packages
       ansible.builtin.debug:
         msg: >-
-          {{ mise_outdated.stdout_lines if mise_outdated.stdout | length > 0 else 'All mise tools are at their latest release.' }}
-          To upgrade: review the release, bump the version in group_vars/all.yml (mise_tools), re-run provisioning.
+          Held back (review, then `sudo apt-get full-upgrade` by hand if wanted):
+          {{ _apt_held.stdout | regex_search('kept back:\n((?:\s+.*\n?)+)', '\1') | first | default('') | split | join(', ') }}
+      when: "'kept back' in _apt_held.stdout"
+      tags: [apt]
+
+    - name: Packages autoremove would remove
+      ansible.builtin.command:
+        argv: [apt-get, --simulate, autoremove]
+      register: _apt_autoremove
+      changed_when: false
+      check_mode: false  # simulation only
+      tags: [apt, autoremove]
+
+    - name: Report autoremove candidates
+      ansible.builtin.debug:
+        msg: >-
+          {{ _remv | length }} package(s) are no longer needed: {{ _remv | join(', ') }}.
+          {{ 'Removing them now (upgrade_autoremove=true).' if upgrade_autoremove | bool
+             else 'Not removed. Review, then re-run with -e upgrade_autoremove=true.' }}
+      vars:
+        _remv: "{{ _apt_autoremove.stdout_lines | select('match', '^Remv ') | map('split') | map(attribute=1) | list }}"
+      when: _remv | length > 0
+      tags: [apt, autoremove]
+
+    - name: Autoremove (explicitly requested)
+      become: true
+      ansible.builtin.apt:
+        autoremove: true
+      when: upgrade_autoremove | bool
+      tags: [apt, autoremove]
+
+    - name: Check for flatpak
+      ansible.builtin.stat:
+        path: /usr/bin/flatpak
+      register: _flatpak_bin
+      tags: [flatpak]
+
+    - name: Update system Flatpak apps and runtimes
+      become: true
+      ansible.builtin.command:
+        argv: [flatpak, update, --system, --noninteractive, --assumeyes]
+      register: flatpak_update
+      changed_when: "'Nothing to do' not in flatpak_update.stdout"
+      when: is_desktop | bool and _flatpak_bin.stat.exists
+      tags: [flatpak]
+
+    - name: Snaps with pending refreshes (snapd refreshes them itself)
+      ansible.builtin.command:
+        argv: [snap, refresh, --list]
+      register: _snap_refresh
+      changed_when: false
+      check_mode: false  # read-only
+      failed_when: false  # no snapd = nothing to report
+      tags: [snap]
+
+    - name: Report pending snap refreshes
+      ansible.builtin.debug:
+        msg: "{{ _snap_refresh.stdout_lines }}"
+      when: _snap_refresh.rc == 0 and _snap_refresh.stdout_lines | length > 1
+      tags: [snap]
+
+    - name: GNOME extensions installed by this repo
+      ansible.builtin.include_role:
+        name: gnome
+        # A dynamic include's tasks don't inherit its tags: without `apply`,
+        # `./bootstrap.sh upgrade --tags gnome` would run the include and skip every task.
+        apply:
+          tags: [gnome]
+      vars:
+        gnome_extensions_upgrade: true
+      when: is_desktop | bool
+      tags: [gnome]
+
+    # Same isolation as provisioning: only /etc/mise/config.toml, from /.
+    - name: Newer releases than the pinned mise tools
+      ansible.builtin.command:
+        argv: >-
+          {{ ['sh', '-c', 'for s in "$@"; do t=${s%@*}; p=${s##*@}; l=$(mise latest "$t" 2>/dev/null) || l="?";
+          [ "$l" = "$p" ] || echo "$t: pinned $p, latest $l"; done', 'sh']
+          + (mise_tools | dict2items | map(attribute='key') | zip(mise_tools.values()) | map('join', '@') | list) }}
+        chdir: /
+      environment:
+        MISE_GLOBAL_CONFIG_FILE: /etc/mise/config.toml
+      register: _mise_newer
+      changed_when: false
+      check_mode: false  # read-only
       tags: [mise]
+
+    - name: Report mise pins to review
+      ansible.builtin.debug:
+        msg: >-
+          {{ _mise_newer.stdout_lines if _mise_newer.stdout | length > 0 else ['All mise pins are the latest release.'] }}
+          To upgrade: review the release notes, bump mise_tools in group_vars/all.yml, re-run provisioning.
+      tags: [mise]
+
+    - name: Latest Nerd Fonts release
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/ryanoasis/nerd-fonts/releases/latest
+      register: _nf_latest
+      check_mode: false  # read-only GET
+      failed_when: false  # rate limits etc. only affect this report
+      when: is_desktop | bool
+      tags: [fonts]
+
+    - name: Report Nerd Fonts pin
+      ansible.builtin.debug:
+        msg: >-
+          Nerd Fonts: pinned {{ nerd_fonts_version }}, latest {{ _nf_latest.json.tag_name }}.
+          Bump nerd_fonts_version AND nerd_fonts_sha256 after review.
+      when: is_desktop | bool and (_nf_latest.json.tag_name | default(nerd_fonts_version)) != nerd_fonts_version
+      tags: [fonts]
+
+    - name: Reboot required?
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: _reboot
+      tags: [always]
+
+    - name: Report reboot
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'A reboot is required to finish these upgrades. Reboot when convenient (never done automatically).'
+             if _reboot.stat.exists else 'No reboot required.' }}
+      tags: [always]

@@ -1,0 +1,5 @@
+# Synthetic (tests only)
+secrets/**
+!secrets/
+!secrets/*.sops.yaml
+!secrets/README.md

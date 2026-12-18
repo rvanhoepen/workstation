@@ -13,6 +13,7 @@
   ansible.builtin.apt:
     name: wireshark
     state: present
+  register: _wireshark_pkg
   environment:
     DEBIAN_FRONTEND: noninteractive
 
@@ -22,3 +23,5 @@
     name: "{{ ansible_user_id }}"
     groups: wireshark
     append: true
+  # Check mode on a fresh machine: the wireshark group doesn't exist yet.
+  when: not (ansible_check_mode and _wireshark_pkg is changed)

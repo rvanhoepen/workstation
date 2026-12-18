@@ -7,7 +7,7 @@ apply them by hand (or ask explicitly for them to be applied).
 
 - Require a pull request before merging.
 - Require status checks to pass, using these **stable check names**:
-  - `lint`: `.github/workflows/lint.yml`
+  - `lint`, `regression`: `.github/workflows/lint.yml`
   - `gitleaks`, `zizmor`: `.github/workflows/security.yml`
   - `integration`: the aggregate job in `.github/workflows/integration.yml`.
     Require this one, **not** the individual `install (<image>)` legs. It runs

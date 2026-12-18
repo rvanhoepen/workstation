@@ -1,12 +1,35 @@
 ---
 # Phase 5. chezmoi (installed by mise) owns all user configuration.
-# Non-interactive: if your chezmoi templates prompt, run `chezmoi init <repo>` once
-# by hand; after that this role just runs `chezmoi update`.
-# chezmoi reports conflicts with locally modified files instead of overwriting them
-# (--no-tty makes it fail rather than guess).
-- name: Check for an existing chezmoi source dir
+#   ./bootstrap.sh personalize       first run: clone the dotfiles repo, then apply.
+#                                    later runs: apply the EXISTING checkout (no fetch).
+#   ./bootstrap.sh update-dotfiles   fetch (fast-forward only), then apply.
+# Changes are detected from `chezmoi status` (what actually differs on disk), not
+# from git output. chezmoi stops instead of overwriting files that changed since it
+# last wrote them (--no-tty); that is reported as a conflict for you to resolve.
+# Applying runs code from your dotfiles repo (templates, run_ scripts): point
+# DOTFILES_REPO only at a repo you control.
+# The pinned chezmoi, resolved with ONLY the system mise config, from /. Running
+# `mise exec -- chezmoi` from $HOME would load the user's (and ~'s project) mise
+# config, pick its chezmoi version and auto-install all its tools. chezmoi itself
+# then runs WITHOUT mise variables, so dotfiles' run_ scripts see the normal env.
+- name: Locate the baseline chezmoi
+  ansible.builtin.command:
+    argv: [mise, exec, "aqua:twpayne/chezmoi@{{ mise_tools['aqua:twpayne/chezmoi'] }}", --, sh, -c, "command -v chezmoi"]
+    chdir: /
+  environment:
+    MISE_GLOBAL_CONFIG_FILE: /etc/mise/config.toml
+    MISE_EXEC_AUTO_INSTALL: "false"
+  register: _chezmoi_bin
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Build the chezmoi command
+  ansible.builtin.set_fact:
+    _chezmoi: ["{{ _chezmoi_bin.stdout }}", --no-tty, --source, "{{ dotfiles_source_dir | expanduser }}"]
+
+- name: Check for an existing dotfiles checkout
   ansible.builtin.stat:
-    path: "{{ ansible_env.HOME }}/.local/share/chezmoi/.git"
+    path: "{{ dotfiles_source_dir | expanduser }}/.git"
   register: chezmoi_src
 
 - name: Check GitHub CLI auth (optional; only used to derive the default repo)
@@ -14,18 +37,16 @@
   register: gh_auth
   changed_when: false
   check_mode: false
-  # Not logged in is a normal state, not an error.
+  # Not logged in (or gh missing) is a normal state, not an error.
   failed_when: false
+  when: dotfiles_repo | length == 0
 
 - name: Resolve default dotfiles repo from GitHub login
   ansible.builtin.command: gh api user --jq .login
   register: gh_login
   changed_when: false
   check_mode: false
-  when:
-    - not chezmoi_src.stat.exists
-    - dotfiles_repo | length == 0
-    - gh_auth.rc == 0
+  when: dotfiles_repo | length == 0 and gh_auth.rc | default(1) == 0
 
 - name: Set dotfiles repo
   ansible.builtin.set_fact:
@@ -33,29 +54,165 @@
       {{ dotfiles_repo if dotfiles_repo | length > 0
          else ((gh_login.stdout ~ '/dotfiles') if (gh_login.stdout | default('')) | length > 0 else '') }}
 
-- name: No dotfiles repo
+# Same expansion chezmoi uses: "user" -> github.com/user/dotfiles, "user/repo" -> github.com/user/repo.
+- name: Expected remote URL
+  ansible.builtin.set_fact:
+    _dotfiles_url: >-
+      {{ ('https://github.com/' ~ _dotfiles_repo ~ '/dotfiles') if _dotfiles_repo is match('^[A-Za-z0-9_.-]+$')
+         else (('https://github.com/' ~ _dotfiles_repo) if _dotfiles_repo is match('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+         else _dotfiles_repo) }}
+
+# --- First run: clone -------------------------------------------------------------
+- name: First run
+  when: not chezmoi_src.stat.exists
+  block:
+    - name: No dotfiles repo
+      ansible.builtin.fail:
+        msg: >-
+          WORKSTATION_DOTFILES_NO_REPO: no dotfiles repo. Set DOTFILES_REPO=<user/repo or URL>
+          (or dotfiles_repo), or log in first (./bootstrap.sh identity) to default to <github login>/dotfiles.
+      when: _dotfiles_repo | length == 0
+
+    - name: Dotfiles source
+      ansible.builtin.debug:
+        msg: "Cloning dotfiles from {{ _dotfiles_url }} into {{ dotfiles_source_dir }}"
+
+    - name: Clone dotfiles with chezmoi (no apply yet)
+      ansible.builtin.command:
+        argv: "{{ _chezmoi + ['init', _dotfiles_repo] }}"
+        chdir: "{{ ansible_env.HOME }}"
+      changed_when: true
+      register: chezmoi_init
+
+  rescue:
+    # A failed clone can leave an empty source dir behind; remove it ONLY if it
+    # is empty, so a retry starts clean. Never removes anything with content.
+    - name: Look for a leftover empty source dir
+      ansible.builtin.find:
+        paths: "{{ dotfiles_source_dir | expanduser }}"
+        hidden: true
+        file_type: any
+      register: _leftover
+      failed_when: false
+
+    - name: Remove leftover empty source dir
+      ansible.builtin.file:
+        path: "{{ dotfiles_source_dir | expanduser }}"
+        state: absent
+      when: _leftover.examined | default(-1) == 0
+
+    - name: Initialisation failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ (ansible_failed_result.msg | default(''))
+             if 'WORKSTATION_' in (ansible_failed_result.msg | default(''))
+             else 'WORKSTATION_DOTFILES_INIT_FAILED: chezmoi could not clone ' ~ _dotfiles_url
+                  ~ ' (see the error above). Nothing was applied; fix it and re-run.' }}
+
+# --- Existing checkout: same remote? -----------------------------------------------
+- name: Read the existing checkout's remote
+  ansible.builtin.command:
+    argv: [git, -C, "{{ dotfiles_source_dir | expanduser }}", remote, get-url, origin]
+  register: _dotfiles_remote
+  changed_when: false
+  check_mode: false
+  # A checkout without an origin is allowed (nothing to compare).
+  failed_when: false
+  when: chezmoi_src.stat.exists and dotfiles_repo | length > 0
+
+- name: Compare remotes
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, "{{ playbook_dir }}/scripts/private_config.py", same-remote, "{{ _dotfiles_remote.stdout }}", "{{ _dotfiles_url }}"]
+  register: _dotfiles_same
+  changed_when: false
+  check_mode: false
+  failed_when: _dotfiles_same.rc not in [0, 1]
+  when: chezmoi_src.stat.exists and dotfiles_repo | length > 0 and _dotfiles_remote.rc == 0
+
+- name: Refuse to switch remotes
   ansible.builtin.fail:
     msg: >-
-      No dotfiles repo: set DOTFILES_REPO=<user/repo or URL>, or log in first
-      (./bootstrap.sh identity) to default to <github login>/dotfiles.
-  when: not chezmoi_src.stat.exists and _dotfiles_repo | length == 0
+      WORKSTATION_DOTFILES_REMOTE_MISMATCH: {{ dotfiles_source_dir }} tracks {{ _dotfiles_remote.stdout }},
+      not {{ _dotfiles_url }}. Not switching remotes; change it by hand if intended.
+  when: _dotfiles_same.rc | default(0) == 1
 
-- name: Initialise and apply dotfiles with chezmoi
+# --- Explicit update (./bootstrap.sh update-dotfiles) -----------------------------
+- name: Fetch newer dotfiles (fast-forward only)
+  when: dotfiles_update | bool and chezmoi_src.stat.exists
+  block:
+    - name: Current dotfiles commit
+      ansible.builtin.command:
+        argv: [git, -C, "{{ dotfiles_source_dir | expanduser }}", rev-parse, HEAD]
+      register: _dotfiles_before
+      changed_when: false
+      check_mode: false
+
+    - name: Pull (fast-forward only; local changes and diverged history stop here)
+      ansible.builtin.command:
+        argv: [git, -C, "{{ dotfiles_source_dir | expanduser }}", pull, --ff-only, --no-rebase]
+      register: _dotfiles_pull
+      changed_when: false  # judged by comparing commits below
+
+    - name: New dotfiles commit
+      ansible.builtin.command:
+        argv: [git, -C, "{{ dotfiles_source_dir | expanduser }}", rev-parse, HEAD]
+      register: _dotfiles_after
+      changed_when: _dotfiles_after.stdout != _dotfiles_before.stdout
+      check_mode: false
+
+# --- Apply ---------------------------------------------------------------------------
+- name: What differs from the dotfiles (read-only)
   ansible.builtin.command:
-    argv: [mise, exec, --, chezmoi, init, --apply, --no-tty, "{{ _dotfiles_repo }}"]
+    argv: "{{ _chezmoi + ['status'] }}"
     chdir: "{{ ansible_env.HOME }}"
-  when: not chezmoi_src.stat.exists
+  register: _chezmoi_status
+  changed_when: false
+  check_mode: false  # read-only: renders templates, runs no scripts
+  when: chezmoi_src.stat.exists or chezmoi_init is changed
+
+- name: Would apply (check mode)
+  ansible.builtin.debug:
+    msg: "Check mode: chezmoi would update: {{ _chezmoi_status.stdout_lines | map('regex_replace', '^.. ', '') | list }}"
+  when: ansible_check_mode and (_chezmoi_status.stdout | default('') | length > 0)
+
+- name: Apply dotfiles
+  ansible.builtin.command:
+    argv: "{{ _chezmoi + ['apply'] }}"
+    chdir: "{{ ansible_env.HOME }}"
+  register: _chezmoi_apply
   changed_when: true
+  failed_when: false
+  when: _chezmoi_status.stdout | default('') | length > 0
 
-- name: Update and apply dotfiles with chezmoi
+- name: Dotfiles conflict
+  ansible.builtin.fail:
+    msg: >-
+      WORKSTATION_DOTFILES_CONFLICT: chezmoi stopped without overwriting: some target files exist
+      or changed since chezmoi last wrote them ({{ _chezmoi_status.stdout_lines | map('regex_replace', '^.. ', '') | join(', ') }}).
+      Review with `chezmoi diff`, then resolve with `chezmoi apply` (it asks per file) or `chezmoi merge`.
+  when: _chezmoi_apply.rc | default(0) != 0
+
+# --- User-level tools declared by the dotfiles (~/.config/mise/config.toml) --------
+# The baseline (/etc/mise) is installed in phase 2 in isolation; this installs what
+# the dotfiles add. Change detection compares installed state before and after.
+- name: Installed mise tools (before)
   ansible.builtin.command:
-    argv: [mise, exec, --, chezmoi, update, --apply, --no-tty]
+    argv: [mise, ls, --installed, --json]
     chdir: "{{ ansible_env.HOME }}"
-  when: chezmoi_src.stat.exists
-  register: chezmoi_update
-  changed_when: "'Already up to date' not in chezmoi_update.stdout"
+  register: _mise_before
+  changed_when: false
+  check_mode: false
 
 - name: Install tools declared in your dotfiles' mise config
-  ansible.builtin.include_role:
-    name: mise
-    tasks_from: install.yml
+  ansible.builtin.command:
+    argv: [mise, install, --yes]
+    chdir: "{{ ansible_env.HOME }}"
+  changed_when: false  # judged by comparing installed state below
+
+- name: Installed mise tools (after)
+  ansible.builtin.command:
+    argv: [mise, ls, --installed, --json]
+    chdir: "{{ ansible_env.HOME }}"
+  register: _mise_after
+  changed_when: (_mise_after.stdout | from_json) != (_mise_before.stdout | from_json)
+  check_mode: false

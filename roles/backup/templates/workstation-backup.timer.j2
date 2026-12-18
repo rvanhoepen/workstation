@@ -1,0 +1,11 @@
+# Managed by the workstation repo (roles/backup).
+[Unit]
+Description=Scheduled workstation backup
+
+[Timer]
+OnCalendar={{ backup_schedule }}
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

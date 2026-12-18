@@ -1,8 +1,50 @@
 ---
-# Reused by the dotfiles role to pick up tools declared in ~/.config/mise/config.toml.
-- name: Install mise tools
-  ansible.builtin.command: mise install --yes
+# Install exactly the pinned baseline (mise_tools), isolated from user and project
+# mise configuration. Verified against mise 2026.12 (see AGENTS.md):
+#   - explicit "<backend>:<repo>@<version>" arguments: nothing else is installed
+#   - MISE_GLOBAL_CONFIG_FILE=/etc/mise/config.toml + cwd /: only the system config is
+#     loaded (not ~/.config/mise/config.toml, conf.d/, config.<env>.toml or ~/.tool-versions)
+#   - mise_settings exported as MISE_* env vars, which beat any config file, so a user
+#     config can't switch off checksum/signature/attestation verification
+# Change detection compares installed state before/after (`mise where` per pin),
+# not mise's output text.
+- name: Baseline mise environment
+  ansible.builtin.set_fact:
+    _mise_env: >-
+      {{ dict(mise_settings.keys() | map('regex_replace', '\.', '_') | map('upper') | map('regex_replace', '^', 'MISE_')
+              | zip(mise_settings.values() | map('string') | map('lower')))
+         | combine({'MISE_GLOBAL_CONFIG_FILE': '/etc/mise/config.toml', 'MISE_ENV': '', 'MISE_YES': '1'}) }}
+    # Prints each pinned spec that isn't installed. Specs are passed as arguments.
+    _mise_where_script: 'for s in "$@"; do mise where "$s" >/dev/null 2>&1 || echo "$s"; done'
+    _mise_specs: "{{ mise_tools | dict2items | map(attribute='key') | zip(mise_tools.values()) | map('join', '@') | list }}"
+
+- name: Find pinned mise tools that aren't installed
+  ansible.builtin.command:
+    argv: "{{ ['sh', '-c', _mise_where_script, 'sh'] + _mise_specs }}"
   args:
-    chdir: "{{ ansible_env.HOME }}"
-  register: mise_install
-  changed_when: "'all tools are installed' not in (mise_install.stdout ~ mise_install.stderr)"
+    chdir: /
+  environment: "{{ _mise_env }}"
+  register: _mise_missing
+  changed_when: false
+  check_mode: false  # read-only query
+
+- name: Install missing pinned mise tools
+  ansible.builtin.command:
+    argv: "{{ ['mise', 'install', '--yes'] + _mise_missing.stdout_lines }}"
+  args:
+    chdir: /
+  environment: "{{ _mise_env }}"
+  when: _mise_missing.stdout_lines | length > 0
+  changed_when: true
+
+- name: Confirm every pinned tool is installed
+  ansible.builtin.command:
+    argv: "{{ ['sh', '-c', _mise_where_script, 'sh'] + _mise_specs }}"
+  args:
+    chdir: /
+  environment: "{{ _mise_env }}"
+  register: _mise_still_missing
+  changed_when: false
+  check_mode: false  # read-only query
+  failed_when: _mise_still_missing.stdout_lines | length > 0
+  when: not ansible_check_mode

@@ -51,6 +51,13 @@ base_packages:
   - pcscd                  # smart-card daemon (ykman, age-plugin-yubikey)
   - libfido2-1             # FIDO2 security keys (ed25519-sk SSH keys)
 
+# Releases this repo tests (see README "Platform support"). Derivatives (Mint,
+# Pop!_OS, LMDE) map to these via /etc/os-release and are best-effort.
+supported_codenames:
+  ubuntu: [noble, resolute]     # 24.04, 26.04
+  debian: [bookworm, trixie]    # 12, 13
+workstation_allow_untested_release: false
+
 # Login shell for your user. Empty = leave unchanged. e.g. /usr/bin/zsh
 user_shell: ""
 
@@ -152,14 +159,21 @@ desktop_packages:
 install_ubuntu_restricted_extras: true
 accept_mscorefonts_eula: false
 
-# Not packaged by apt/mise/flatpak: pinned GitHub release, verified against SHA-256.txt.
+# Not packaged by apt/mise/flatpak: pinned GitHub release, verified against a
+# checksum reviewed and pinned HERE (taken from the release's SHA-256.txt and
+# cross-checked against an independent download). Bumping the version needs new
+# checksums too; a bump without them fails safely on the checksum.
 nerd_fonts_version: v3.5.1
 nerd_fonts:
   - JetBrainsMono
+nerd_fonts_sha256:
+  JetBrainsMono: 04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf
 
+# GUI apps: verified Flatpak > official Snap > apt (AGENTS.md, "Ownership model").
 # Flathub app IDs. "verified" = Flathub-verified publisher (the vendor or upstream
-# project). Unverified apps are community-maintained wrappers of the vendor's binary;
-# acceptable, but know that's who you're trusting. Re-check:
+# project). An unverified Flatpak is a community wrapper of the vendor's binary:
+# evaluate it individually, and prefer the vendor's official Snap when there is one
+# (snap_apps below). Re-check:
 #   curl -s https://flathub.org/api/v2/verification/<id>/status
 flatpak_apps:
   # dev
@@ -169,7 +183,6 @@ flatpak_apps:
   # productivity / comms
   - com.bitwarden.desktop              # verified
   - md.obsidian.Obsidian               # verified
-  - com.slack.Slack                    # NOT verified (community)
   - org.libreoffice.LibreOffice        # verified
   # system
   - org.localsend.localsend_app        # verified; receiving needs ufw_rules for 53317
@@ -178,8 +191,17 @@ flatpak_apps:
   - io.missioncenter.MissionCenter     # verified
   - org.remmina.Remmina                # verified
   # media
-  - org.videolan.VLC                   # NOT verified (community)
   - com.github.PintaProject.Pinta      # verified
+
+# Snap Store apps whose Flathub package isn't vendor-verified, from the vendor's own
+# (Store-verified, shown as "Name**") publisher account. `publisher` is checked
+# against `snap info` before installing; `apt` / `flatpak` name the same app from
+# other sources, so an existing copy is reported instead of installing a second one.
+# Re-check: snap info <name> | grep publisher
+snap_apps:
+  - { name: spotify, publisher: "Spotify**", apt: spotify-client, flatpak: com.spotify.Client }  # Flathub: unverified
+  - { name: slack, publisher: "Slack**", apt: slack-desktop, flatpak: com.slack.Slack }          # Flathub: unverified
+  - { name: vlc, publisher: "VideoLAN**", apt: vlc, flatpak: org.videolan.VLC }                  # Flathub: unverified
 
 # Ghostty: auto = apt when the distro has a candidate (checked, not assumed), else
 # the Snap (the repo's one Snap exception; Ghostty isn't on Flathub). Or force apt / snap.
@@ -197,6 +219,11 @@ gnome_extensions:
   - blur-my-shell@aunetx
 
 # =============================================================================
+# Upgrades (./bootstrap.sh upgrade)
+# =============================================================================
+upgrade_autoremove: false  # true: also `apt autoremove` (candidates are always reported first)
+
+# =============================================================================
 # Extras: one-off additions without writing a role
 # =============================================================================
 extra_packages: []
@@ -208,12 +235,29 @@ extra_apt_repos: []
 # =============================================================================
 # Phase 4: secrets
 # =============================================================================
-secrets_file: secrets/workstation.sops.yaml
+# Private configuration repo (optional; see README "Private configuration").
+# Set these in local.yml (or WORKSTATION_PRIVATE_REPO / _DIR / WORKSTATION_MACHINE_PROFILE).
+# Any Git host works: "git@git.example.com:user/workstation-private.git", ssh://..., https://...
+private_repo: ""
+private_dir: ""            # default: ../workstation-private (always outside this repo)
+machine_profile: ""        # selects <private>/config/machines/<profile>.yml
+# SSH host key fingerprints for the private repo's server, obtained through a
+# trusted channel; only needed if the host isn't in ~/.ssh/known_hosts yet.
+private_repo_host_fingerprints: []
+
+# Ansible never reads secrets files itself: bootstrap.sh decrypts only what a run
+# needs and passes each payload as one environment variable (WORKSTATION_SECRET_*).
 ubuntu_pro_enable: true
-ubuntu_pro_token_env: UBUNTU_PRO_TOKEN     # key in the sops file
+ubuntu_pro_cli: /usr/bin/pro
+network_profiles_enable: true   # Wi-Fi profiles from <private>/secrets/wifi.sops.yaml
 
 # =============================================================================
 # Phase 5: personalization
 # =============================================================================
 # Anything `chezmoi init` accepts: "user", "user/repo", URL. Empty = "<gh login>/dotfiles".
 dotfiles_repo: "{{ lookup('env', 'DOTFILES_REPO') }}"
+# Where the dotfiles checkout lives (chezmoi's source dir). chezmoi's default is
+# ~/.local/share/chezmoi; e.g. ~/dotfiles if you edit them there directly.
+dotfiles_source_dir: ~/.local/share/chezmoi
+# Set by `./bootstrap.sh update-dotfiles`: fetch (fast-forward only) before applying.
+dotfiles_update: false

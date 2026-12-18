@@ -1,0 +1,21 @@
+# Managed by the workstation repo (roles/backup).
+[Unit]
+Description=Workstation backup integrity check (restic)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ ansible_user_id }}
+# Read by systemd as root, then handed to the unprivileged service.
+LoadCredential=restic-password:/etc/workstation-backup/restic-password
+EnvironmentFile=/etc/workstation-backup/restic.env
+EnvironmentFile=/etc/workstation-backup/backup.env
+Environment=RESTIC_PASSWORD_FILE=%d/restic-password
+Environment=RESTIC_CACHE_DIR=%C/workstation-backup
+StateDirectory=workstation-backup
+StateDirectoryMode=0755
+CacheDirectory=workstation-backup
+ExecStart=/usr/local/libexec/workstation-backup check
+Nice=10
+IOSchedulingClass=idle

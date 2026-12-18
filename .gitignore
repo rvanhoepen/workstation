@@ -47,15 +47,23 @@ vault_pass*.txt
 *.secret
 *.secrets
 
-# secrets/ holds only encrypted files (and the example config). Anything else
-# there, e.g. a decrypted copy, is ignored. (The root-level secrets.yml is the
-# phase-4 playbook and must stay tracked.)
-secrets/*
+# secrets/ is default-deny: only encrypted files, the sops config example and docs.
+# Anything else there (e.g. secrets/plain.yaml, a decrypted copy) is ignored, and
+# scripts/check-secrets.py rejects plaintext saved under an allowed name.
+# Personal secrets belong in the separate private repo (workstation-private).
+secrets/**
+!secrets/
 !secrets/*.sops.yaml
 !secrets/*.sops.yml
+!secrets/*.age
 !secrets/.sops.yaml.example
+!secrets/README.md
 *.decrypted.*
 *.dec.yaml
+*.plain.yaml
+
+# A private config repo cloned INSIDE this checkout by mistake.
+/workstation-private/
 
 # age identities (private keys). Encrypted *.age / *.sops.* files ARE safe to commit.
 keys.txt

@@ -1,0 +1,31 @@
+{#- GKeyFile escaping: backslash, and a leading space (\s). SSIDs are validated to
+    contain neither backslashes nor semicolons nor edge spaces. -#}
+{%- set n = item.item -%}
+{%- set psk = n.password | replace('\\', '\\\\') -%}
+{%- if psk.startswith(' ') %}{% set psk = '\\s' ~ psk[1:] %}{% endif -%}
+# Managed by the workstation repo (roles/network_profiles) from the private repo's
+# encrypted wifi.sops.yaml. Local edits will be overwritten.
+[connection]
+id=workstation-{{ n.id }}
+uuid={{ ('workstation-wifi-' ~ n.id) | to_uuid }}
+type=wifi
+autoconnect={{ 'true' if n.autoconnect | default(true) else 'false' }}
+autoconnect-priority={{ n.priority | default(0) | int }}
+
+[wifi]
+mode=infrastructure
+ssid={{ n.ssid }}
+{% if n.hidden | default(false) %}
+hidden=true
+{% endif %}
+
+[wifi-security]
+key-mgmt={{ n.security }}
+psk={{ psk }}
+
+[ipv4]
+method=auto
+
+[ipv6]
+addr-gen-mode=default
+method=auto

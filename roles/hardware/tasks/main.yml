@@ -21,6 +21,7 @@
       ansible.builtin.apt:
         name: bluez
         state: present
+      register: _bluez_pkg
 
     - name: Enable bluetooth service
       become: true
@@ -28,7 +29,7 @@
         name: bluetooth
         enabled: true
         state: started
-      when: ansible_service_mgr == 'systemd'
+      when: ansible_service_mgr == 'systemd' and not (ansible_check_mode and _bluez_pkg is changed)
 
 # Ubuntu's recommended drivers (e.g. NVIDIA). Ubuntu ships these as Canonical-signed
 # prebuilt kernel modules, so Secure Boot settings are untouched. Needs a reboot,

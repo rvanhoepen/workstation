@@ -1,0 +1,26 @@
+---
+# Verify one keyring file against apt_repo.key_fingerprints (+ key_fingerprints_rotation).
+# Inputs: _keyring_file, _keyring_what ("downloaded" / "installed"), _apt_key_home (scratch GNUPGHOME).
+# Regression-tested in isolation by tests/regression/apt_keyring.sh.
+- name: "Read key fingerprints | {{ apt_repo.name ~ ' ' ~ _keyring_what }}"
+  ansible.builtin.command:
+    argv: [gpg, --homedir, "{{ _apt_key_home }}", --batch, --show-keys, --with-colons, --with-fingerprint, "{{ _keyring_file }}"]
+  register: _keyring_colons
+  changed_when: false
+  check_mode: false  # read-only
+  # A non-zero exit (malformed file) is judged by the assert below, with a clear message.
+  failed_when: false
+
+- name: "Verify key | {{ apt_repo.name ~ ' ' ~ _keyring_what }}"
+  ansible.builtin.assert:
+    that: _problems | length == 0
+    fail_msg: >-
+      WORKSTATION_APT_KEY_REJECTED: {{ _keyring_what }} key for '{{ apt_repo.name }}' ({{ _keyring_file }}):
+      {{ _problems | join('; ') }}. Expected exactly {{ apt_repo.key_fingerprints }}
+      {{ ('(rotation allowed: ' ~ apt_repo.key_fingerprints_rotation ~ ')') if apt_repo.key_fingerprints_rotation is defined else '' }}.
+      Nothing was replaced; inspect the file by hand.
+    quiet: true
+  vars:
+    _problems: >-
+      {{ _keyring_colons.stdout | gpg_keyring_problems(_keyring_colons.rc, apt_repo.key_fingerprints,
+         apt_repo.key_fingerprints_rotation | default([])) }}

@@ -1,18 +1,83 @@
 ---
 # Ghostty is in apt from Ubuntu 26.04 and isn't on Flathub (https://ghostty.org/docs/install/binary).
-#   auto = apt if the distro packages it, otherwise the Snap (built with Ghostty's own CI scripts).
-#   apt / snap = force
+#   auto: keep whatever source is already installed; otherwise apt if the distro has
+#         a candidate (checked, not assumed), else the Snap.
+#   apt / snap: required source. If Ghostty is installed from the OTHER source, the run
+#         fails with migration steps instead of installing a second copy.
 # The Snap fallback is this repo's ONLY Snap use (documented exception in AGENTS.md).
-- name: Check apt for a ghostty package
-  ansible.builtin.command: apt-cache policy ghostty
-  register: ghostty_policy
-  changed_when: false
+# Distros that block Snap (e.g. Linux Mint's nosnap.pref) are respected, not bypassed.
+- name: Validate ghostty_method
+  ansible.builtin.assert:
+    that: ghostty_method in ['auto', 'apt', 'snap']
+    fail_msg: "ghostty_method must be auto, apt or snap (got '{{ ghostty_method }}')."
+    quiet: true
 
-- name: Choose install method
+- name: Is Ghostty installed from apt?
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Status}", ghostty]
+  register: _ghostty_dpkg
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false  # not installed = non-zero
+
+- name: Is Ghostty installed as a Snap?
+  ansible.builtin.command:
+    argv: [snap, list, ghostty]
+  register: _ghostty_snap
+  changed_when: false
+  check_mode: false  # read-only
+  failed_when: false  # no snapd or not installed = non-zero
+
+- name: Check apt for a ghostty package
+  ansible.builtin.command:
+    argv: [apt-cache, policy, ghostty]
+  register: _ghostty_policy
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Check apt for snapd
+  ansible.builtin.command:
+    argv: [apt-cache, policy, snapd]
+  register: _snapd_policy
+  changed_when: false
+  check_mode: false  # read-only
+
+- name: Decide
+  ansible.builtin.set_fact:
+    _ghostty_has_apt: "{{ _ghostty_dpkg.stdout == 'install ok installed' }}"
+    _ghostty_has_snap: "{{ _ghostty_snap.rc == 0 }}"
+    _ghostty_apt_candidate: "{{ 'Candidate:' in _ghostty_policy.stdout and 'Candidate: (none)' not in _ghostty_policy.stdout }}"
+    _snapd_available: "{{ 'Candidate:' in _snapd_policy.stdout and 'Candidate: (none)' not in _snapd_policy.stdout }}"
+
+- name: Two Ghostty installations
+  ansible.builtin.fail:
+    msg: >-
+      Ghostty is installed BOTH from apt and as a Snap. Keep one: `sudo apt remove ghostty`
+      or `sudo snap remove ghostty` (~/.config/ghostty is shared and kept either way).
+  when: _ghostty_has_apt | bool and _ghostty_has_snap | bool
+
+- name: Choose the source
   ansible.builtin.set_fact:
     _ghostty_method: >-
-      {{ ghostty_method if ghostty_method != 'auto'
-         else ('apt' if ('Candidate:' in ghostty_policy.stdout and 'Candidate: (none)' not in ghostty_policy.stdout) else 'snap') }}
+      {{ 'apt' if _ghostty_has_apt | bool else ('snap' if _ghostty_has_snap | bool
+         else (ghostty_method if ghostty_method != 'auto'
+         else ('apt' if _ghostty_apt_candidate | bool else ('snap' if _snapd_available | bool else 'none')))) }}
+
+- name: Installed from a different source than ghostty_method
+  ansible.builtin.fail:
+    msg: >-
+      Ghostty is installed via {{ _ghostty_method }} but ghostty_method is {{ ghostty_method }}.
+      Not installing a second copy. To migrate: back up ~/.config/ghostty (kept by both),
+      remove the old one ({{ 'sudo apt remove ghostty' if _ghostty_method == 'apt' else 'sudo snap remove ghostty' }}),
+      then re-run provisioning.
+  when: ghostty_method != 'auto' and _ghostty_method != ghostty_method
+
+- name: No supported source
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: no supported Ghostty source here: no apt package, and snapd isn't installable
+      (some distros block Snap on purpose). Skipped; see https://ghostty.org/docs/install/binary.
+  when: _ghostty_method == 'none'
 
 - name: Install Ghostty (apt)
   become: true
@@ -30,8 +95,19 @@
         name: snapd
         state: present
 
+    - name: Check for the snap command
+      ansible.builtin.stat:
+        path: /usr/bin/snap
+      register: _snap_bin
+
+    - name: Would install the ghostty snap (check mode, snapd not installed yet)
+      ansible.builtin.debug:
+        msg: "Check mode: would install snapd, then the ghostty snap (not simulated)."
+      when: ansible_check_mode and not _snap_bin.stat.exists
+
     - name: Install ghostty snap
       become: true
       community.general.snap:
         name: ghostty
         classic: true
+      when: not (ansible_check_mode and not _snap_bin.stat.exists)

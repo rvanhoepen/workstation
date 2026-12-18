@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Managed by the workstation repo (roles/backup). Local edits will be overwritten.
+#   workstation-backup backup   back up backup_paths, then `forget --prune` ONLY if a
+#                               retention policy is configured
+#   workstation-backup check    verify repository integrity (reads a data subset)
+# Runs as the user (systemd User=). The password comes from systemd's credential
+# directory (RESTIC_PASSWORD_FILE); repository credentials from the root-only
+# EnvironmentFile. restic never prints them. Status timestamps go to $STATE_DIR
+# for `./bootstrap.sh verify`.
+set -Eeuo pipefail
+: "${RESTIC_REPOSITORY:?}" "${RESTIC_PASSWORD_FILE:?}"
+STATE_DIR="${STATE_DIRECTORY:-/var/lib/workstation-backup}"
+CONF=/etc/workstation-backup
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE_DIR/$1"; }
+trap 'stamp last-failure; echo "workstation-backup: $MODE FAILED" >&2' ERR
+
+MODE="${1:-backup}"
+case "$MODE" in
+  backup)
+    restic backup --no-scan --one-file-system --exclude-caches \
+      --files-from "$CONF/paths.txt" --exclude-file "$CONF/excludes.txt" --tag workstation
+    if [[ -n ${BACKUP_FORGET_ARGS:-} ]]; then
+      # shellcheck disable=SC2086  # list of --keep-* flags
+      restic forget --tag workstation --prune $BACKUP_FORGET_ARGS
+    fi
+    stamp last-success
+    ;;
+  check)
+    restic check --read-data-subset=5%
+    stamp last-check
+    ;;
+  *) echo "usage: $0 backup|check" >&2; exit 2 ;;
+esac

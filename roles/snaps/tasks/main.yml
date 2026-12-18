@@ -1,0 +1,136 @@
+---
+# GUI apps from the Snap Store (snap_apps), for apps without a VENDOR-VERIFIED Flatpak.
+# Policy: verified Flatpak > official Snap > apt (AGENTS.md, "Ownership model").
+#   - Installs only what's missing; never refreshes (snapd refreshes on its own schedule;
+#     ./bootstrap.sh upgrade reports pending refreshes).
+#   - Before installing, the Store's publisher must match the pinned `publisher`
+#     (verified publishers show as "Name**"), so a renamed or re-published snap fails.
+#   - Never installs a second copy: if the app is already installed via apt or as a
+#     Flatpak, it's reported with migration steps instead.
+- name: Snap apps
+  when: snap_apps | length > 0
+  block:
+    - name: Check apt for snapd
+      ansible.builtin.command:
+        argv: [apt-cache, policy, snapd]
+      register: _snapd_policy
+      changed_when: false
+      check_mode: false  # read-only
+
+    - name: Check for the snap command
+      ansible.builtin.stat:
+        path: /usr/bin/snap
+      register: _snap_bin
+
+    - name: Snap unavailable
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: snapd isn't installed and has no apt candidate (some distros block Snap on
+          purpose). Skipped: {{ snap_apps | map(attribute='name') | join(', ') }}.
+      when: >-
+        not _snap_bin.stat.exists
+        and ('Candidate: (none)' in _snapd_policy.stdout or 'Candidate:' not in _snapd_policy.stdout)
+
+    - name: Install snapd
+      become: true
+      ansible.builtin.apt:
+        name: snapd
+        state: present
+      when: >-
+        not _snap_bin.stat.exists
+        and 'Candidate:' in _snapd_policy.stdout and 'Candidate: (none)' not in _snapd_policy.stdout
+
+    - name: Would install snaps (check mode, snapd not installed yet)
+      ansible.builtin.debug:
+        msg: "Check mode: would install snapd, then: {{ snap_apps | map(attribute='name') | join(', ') }} (not simulated)."
+      when: ansible_check_mode and not _snap_bin.stat.exists
+
+    - name: Install missing snaps
+      when: _snap_bin.stat.exists or not ansible_check_mode
+      block:
+        - name: Installed snaps
+          ansible.builtin.command:
+            argv: [snap, list, --unicode=never]
+          register: _snap_list
+          changed_when: false
+          check_mode: false  # read-only
+          # rc 1 with "No snaps are installed yet" on a fresh snapd.
+          failed_when: _snap_list.rc != 0 and 'No snaps' not in _snap_list.stderr
+
+        - name: Installed Flatpaks
+          ansible.builtin.command:
+            argv: [flatpak, list, --app, --columns=application]
+          register: _flatpak_list
+          changed_when: false
+          check_mode: false  # read-only
+          failed_when: false  # flatpak not installed = nothing to compare
+
+        - name: Installed apt packages (alternative sources)
+          ansible.builtin.command:
+            argv: [dpkg-query, -W, "-f=${Package} ${Status}\n", "{{ item.apt | default(item.name) }}"]
+          loop: "{{ snap_apps }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: _snap_apt
+          changed_when: false
+          check_mode: false  # read-only
+          failed_when: false  # not installed = non-zero
+
+        - name: Classify
+          ansible.builtin.set_fact:
+            _snaps_installed: "{{ _snap_list.stdout_lines[1:] | map('split') | map('first') | list }}"
+            _snap_conflicts: >-
+              {{ _snap_conflicts | default({}) | combine({item.item.name:
+                 ('apt package ' ~ (item.item.apt | default(item.item.name)) ~ ': sudo apt remove ' ~ (item.item.apt | default(item.item.name)))
+                 if 'install ok installed' in item.stdout else
+                 ('Flatpak ' ~ item.item.flatpak ~ ': flatpak uninstall ' ~ item.item.flatpak)
+                 if (item.item.flatpak | default('')) in _flatpak_list.stdout_lines else ''}) }}
+          loop: "{{ _snap_apt.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: Already installed from another source (not installing a second copy)
+          ansible.builtin.debug:
+            msg: >-
+              {{ item.name }}: installed as {{ _snap_conflicts[item.name].split(':')[0] }}; snap_apps wants the
+              Snap. Keeping the existing copy. To migrate: back up its data if needed, run
+              `{{ _snap_conflicts[item.name].split(': ', 1)[1] }}`, then re-run provisioning.
+          loop: "{{ snap_apps }}"
+          loop_control:
+            label: "{{ item.name }}"
+          when: item.name not in _snaps_installed and _snap_conflicts[item.name] | length > 0
+
+        - name: Snaps to install
+          ansible.builtin.set_fact:
+            _snaps_todo: >-
+              {{ snap_apps | rejectattr('name', 'in', _snaps_installed)
+                 | rejectattr('name', 'in', _snap_conflicts | dict2items | selectattr('value') | map(attribute='key') | list) | list }}
+
+        - name: Store publisher of each snap to install
+          ansible.builtin.command:
+            argv: [snap, info, --unicode=never, "{{ item.name }}"]
+          loop: "{{ _snaps_todo }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: _snap_info
+          changed_when: false
+          check_mode: false  # read-only (queries the Store)
+
+        - name: Publisher must match the pinned one
+          ansible.builtin.assert:
+            that: item.stdout_lines | select('match', '^publisher:\s+' ~ (item.item.publisher | regex_escape) ~ '\s*$') | list | length == 1
+            fail_msg: >-
+              WORKSTATION_SNAP_PUBLISHER: the Snap Store lists '{{ item.item.name }}' with publisher
+              '{{ (item.stdout_lines | select('match', '^publisher:') | first | default('publisher: ?'))[10:] | trim }}',
+              expected '{{ item.item.publisher }}'. Not installed. Review it, then update snap_apps.
+            quiet: true
+          loop: "{{ _snap_info.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: Install snaps
+          become: true
+          community.general.snap:
+            name: "{{ _snaps_todo | map(attribute='name') | list }}"
+            state: present
+          when: _snaps_todo | length > 0

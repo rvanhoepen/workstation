@@ -6,6 +6,8 @@
   ansible.builtin.set_fact:
     gnome_shell_major: "{{ gnome_shell_version_cmd.stdout | regex_search('(\\d+)', '\\1') | first }}"
     gnome_ext_dir: "{{ ansible_env.HOME }}/.local/share/gnome-shell/extensions"
+    # Same filesystem as the extensions dir (atomic rename) but not scanned by GNOME.
+    gnome_staging_dir: "{{ ansible_env.HOME }}/.local/share/workstation-staging/gnome-extensions"
 
 - name: Install extensions
   ansible.builtin.include_tasks: extension.yml

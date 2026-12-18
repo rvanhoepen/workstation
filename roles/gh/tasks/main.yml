@@ -9,8 +9,10 @@
       name: github-cli
       key_url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
       key_path: /usr/share/keyrings/githubcli-archive-keyring.gpg
-      key_fingerprints:
-        - 2C6106201985B60E6C7AC87323F3D4EA75716059
-        - 7F38BBB59D064DBCB3D84D725612B36462313325
+      key_fingerprints: [7F38BBB59D064DBCB3D84D725612B36462313325]
+      # GitHub rotated its key in 2024; the vendor keyring still ships the old, now
+      # EXPIRED primary key next to the current one. Tolerated, never required.
+      key_fingerprints_rotation: [2C6106201985B60E6C7AC87323F3D4EA75716059]
+      release_url: https://cli.github.com/packages/dists/stable/Release
       line: "deb [arch={{ deb_arch }} signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main"
       packages: [gh]

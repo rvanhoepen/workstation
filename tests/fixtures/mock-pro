@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Test double for the Ubuntu Pro client (`pro`). NEVER contacts Canonical.
+# Records, under /tmp/mock-pro (world-writable test dir):
+#   argv.log      every invocation's arguments (to prove the token is not among them)
+#   config-stat   owner:group mode of the --attach-config file
+#   config-path   where that file was (to prove it is removed afterwards)
+#   token-sha256  sha256 of the token it read (the test compares hashes, never values)
+# Behaviour: `touch /tmp/mock-pro/fail` makes attach fail; attached state persists
+# in /tmp/mock-pro/attached.
+set -euo pipefail
+umask 000
+S=/tmp/mock-pro
+mkdir -p "$S"
+printf '%s\n' "$*" >>"$S/argv.log"
+case "${1:-}" in
+  status)
+    if [[ -f $S/attached ]]; then echo '{"attached": true, "services": []}'; else echo '{"attached": false}'; fi
+    ;;
+  attach)
+    [[ ${2:-} == --attach-config && -n ${3:-} && $# -eq 3 ]] || { echo "mock-pro: unexpected arguments" >&2; exit 2; }
+    stat -c '%U:%G %a' "$3" >"$S/config-stat"
+    printf '%s\n' "$3" >"$S/config-path"
+    sed -n 's/^token: //p' "$3" | tr -d '\n' | sha256sum | cut -d' ' -f1 >"$S/token-sha256"
+    if [[ -f $S/fail ]]; then echo "mock-pro: attach failed (simulated)" >&2; exit 1; fi
+    touch "$S/attached"
+    echo "mock-pro: attached"
+    ;;
+  *) echo "mock-pro: unsupported command" >&2; exit 2 ;;
+esac

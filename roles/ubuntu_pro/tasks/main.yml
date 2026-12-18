@@ -1,36 +1,55 @@
 ---
-# Ubuntu Pro attachment (Ubuntu only, phase 4). The token arrives as an environment
-# variable from `sops exec-env` and is handed to `pro` via a root-only 0600 file
-# that is removed even if attaching fails. It never appears on a command line or in logs.
+# Ubuntu Pro attachment (Ubuntu only, phase 4). The token arrives in the environment
+# variable WORKSTATION_SECRET_UBUNTU_PRO (JSON, decrypted and schema-checked by
+# bootstrap.sh; absent in check mode) and is handed to `pro` through a root-only 0600
+# attach-config file that is removed on success AND failure. It never appears on a
+# command line, in a diff or in logs. Already attached = nothing to do.
+#
+# ubuntu_pro_cli exists so tests can substitute a mock client
+# (tests/fixtures/mock-pro); real attachment is verified manually (docs/manual-testing.md).
 - name: Check for the Ubuntu Pro client
   ansible.builtin.stat:
-    path: /usr/bin/pro
+    path: "{{ ubuntu_pro_cli }}"
   register: pro_bin
 
 - name: Ubuntu Pro client missing
   ansible.builtin.debug:
-    msg: "/usr/bin/pro not found (package ubuntu-pro-client); skipping Ubuntu Pro."
+    msg: "{{ ubuntu_pro_cli }} not found (package ubuntu-pro-client); skipping Ubuntu Pro."
   when: not pro_bin.stat.exists
 
 - name: Attach Ubuntu Pro
   when: pro_bin.stat.exists
   block:
     - name: Read Ubuntu Pro status
-      ansible.builtin.command: pro status --format json
+      ansible.builtin.command:
+        argv: ["{{ ubuntu_pro_cli }}", status, --format, json]
       register: pro_status
       changed_when: false
-      check_mode: false
+      check_mode: false  # read-only query
 
-    - name: Attach if not attached
-      when: not (pro_status.stdout | from_json).attached
+    - name: Already attached
+      ansible.builtin.debug:
+        msg: "Ubuntu Pro is already attached; not attaching again."
+      when: (pro_status.stdout | from_json).attached | bool
+
+    - name: Require token
+      ansible.builtin.assert:
+        that: _pro_token | length > 0
+        fail_msg: >-
+          WORKSTATION_SECRET_MISSING: no UBUNTU_PRO_TOKEN was decrypted for this run
+          (secrets/ubuntu-pro.sops.yaml in the private repo, or SECRETS_FILE).
+        quiet: true
+      when: not ansible_check_mode and not (pro_status.stdout | from_json).attached | bool
+      no_log: true
+
+    - name: Would attach (check mode)
+      ansible.builtin.debug:
+        msg: "Check mode: would attach Ubuntu Pro. No token is written in check mode."
+      when: ansible_check_mode and not (pro_status.stdout | from_json).attached | bool
+
+    - name: Attach (not attached yet)
+      when: not ansible_check_mode and not (pro_status.stdout | from_json).attached | bool
       block:
-        - name: Require token
-          ansible.builtin.assert:
-            that: lookup('env', ubuntu_pro_token_env) | length > 0
-            fail_msg: "{{ ubuntu_pro_token_env }} is not in the decrypted secrets file."
-            quiet: true
-          no_log: true
-
         - name: Private temp file for the attach config
           become: true
           ansible.builtin.tempfile:
@@ -41,7 +60,7 @@
         - name: Write attach config (root, 0600)
           become: true
           ansible.builtin.copy:
-            content: "token: {{ lookup('env', ubuntu_pro_token_env) }}\n"
+            content: "token: {{ _pro_token }}\n"
             dest: "{{ pro_attach_tmp.path }}"
             owner: root
             group: root
@@ -52,9 +71,16 @@
         - name: Attach with pro
           become: true
           ansible.builtin.command:
-            argv: [pro, attach, --attach-config, "{{ pro_attach_tmp.path }}"]
+            argv: ["{{ ubuntu_pro_cli }}", attach, --attach-config, "{{ pro_attach_tmp.path }}"]
           changed_when: true
           no_log: true
+
+      rescue:
+        - name: Attach failed
+          ansible.builtin.fail:
+            msg: >-
+              WORKSTATION_PRO_ATTACH_FAILED: `pro attach` failed (output hidden because it
+              may echo the token). Run `sudo pro attach` by hand to see the reason.
 
       always:
         - name: Remove attach config
@@ -63,4 +89,3 @@
             path: "{{ pro_attach_tmp.path }}"
             state: absent
           when: pro_attach_tmp.path is defined
-          no_log: true

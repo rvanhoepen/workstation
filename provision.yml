@@ -45,6 +45,9 @@
     - role: ghostty
       tags: [desktop, ghostty]
       when: is_desktop | bool
+    - role: snaps
+      tags: [desktop, snaps]
+      when: is_desktop | bool
     - role: gnome
       tags: [desktop, gnome]
       when: is_desktop | bool

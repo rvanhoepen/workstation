@@ -12,6 +12,8 @@
       key_url: https://dl.google.com/linux/linux_signing_key.pub
       key_path: /usr/share/keyrings/google-chrome.gpg
       key_fingerprints: [EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796]
+      release_url: https://dl.google.com/linux/chrome-stable/deb/dists/stable/Release
+      optional: true
       dearmor: true
       sources: |
         ### THIS FILE IS AUTOMATICALLY CONFIGURED ###

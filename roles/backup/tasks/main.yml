@@ -1,0 +1,192 @@
+---
+# Optional encrypted, versioned backups with restic (./bootstrap.sh backup).
+# Nothing here runs unless backup_enable is true AND a repository is configured.
+# Never creates cloud resources; initialises a restic repository only with
+# -e backup_init=true; never deletes snapshots without backup_retention; enables
+# the timer only with backup_timer_enable. See docs/backup-and-recovery.md.
+#
+# Credentials: WORKSTATION_SECRET_BACKUPS (from <private>/secrets/backups.sops.yaml,
+# decrypted by bootstrap.sh; absent in check mode) -> root-only files that systemd
+# hands to the service (LoadCredential / EnvironmentFile).
+- name: Backups disabled
+  ansible.builtin.debug:
+    msg: "backup_enable is false; nothing to do."
+  when: not backup_enable | bool
+
+- name: Backups
+  when: backup_enable | bool
+  block:
+    - name: Require explicit configuration
+      ansible.builtin.assert:
+        that:
+          - backup_repository | length > 0
+          - backup_paths | length > 0
+        fail_msg: "Set backup_repository and backup_paths (private config or local.yml) first; there are no defaults."
+        quiet: true
+
+    - name: Require credentials
+      ansible.builtin.assert:
+        that: _backup_secret.restic_password | default('') | length > 0
+        fail_msg: "WORKSTATION_SECRET_MISSING: no restic_password was decrypted (secrets/backups.sops.yaml)."
+        quiet: true
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Install restic
+      become: true
+      ansible.builtin.apt:
+        name: restic
+        state: present
+
+    - name: Config dir (root only)
+      become: true
+      ansible.builtin.file:
+        path: /etc/workstation-backup
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Password (root, 0600; handed to the service by systemd)
+      become: true
+      ansible.builtin.copy:
+        content: "{{ _backup_secret.restic_password }}"
+        dest: /etc/workstation-backup/restic-password
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      when: not ansible_check_mode
+
+    - name: Repository credentials (root, 0600)
+      become: true
+      ansible.builtin.copy:
+        content: |
+          RESTIC_REPOSITORY={{ backup_repository }}
+          {% for k, val in (_backup_secret.restic_env | default({})).items() %}
+          {{ k }}={{ val }}
+          {% endfor %}
+        dest: /etc/workstation-backup/restic.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      diff: false
+      when: not ansible_check_mode
+
+    - name: Non-secret settings
+      become: true
+      ansible.builtin.copy:
+        content: |
+          # Managed by the workstation repo (roles/backup).
+          BACKUP_FORGET_ARGS={{ _forget_args }}
+        dest: /etc/workstation-backup/backup.env
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        _forget_args: >-
+          {{ backup_retention | dict2items | map(attribute='key') | map('replace', '_', '-') | map('regex_replace', '^', '--')
+             | zip(backup_retention.values() | map('string')) | map('join', ' ') | join(' ') }}
+
+    - name: Paths to back up
+      become: true
+      ansible.builtin.copy:
+        content: "{{ backup_paths | map('expanduser') | join('\n') }}\n"
+        dest: /etc/workstation-backup/paths.txt
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Exclusions
+      become: true
+      ansible.builtin.copy:
+        content: "{{ backup_excludes | map('expanduser') | join('\n') }}\n"
+        dest: /etc/workstation-backup/excludes.txt
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Backup script
+      become: true
+      ansible.builtin.template:
+        src: workstation-backup.sh.j2
+        dest: /usr/local/libexec/workstation-backup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Status dir (read by ./bootstrap.sh verify)
+      become: true
+      ansible.builtin.file:
+        path: /var/lib/workstation-backup
+        state: directory
+        owner: "{{ ansible_user_id }}"
+        group: "{{ ansible_user_id }}"
+        mode: "0755"
+
+    - name: Does the restic repository exist?
+      ansible.builtin.command:
+        argv: [restic, cat, config]
+      environment: "{{ _restic_env }}"
+      register: _restic_repo
+      changed_when: false
+      check_mode: false  # read-only
+      # Non-zero = missing or unreachable; judged below.
+      failed_when: false
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Repository missing
+      ansible.builtin.fail:
+        msg: >-
+          The restic repository isn't initialised (or isn't reachable). Check backup_repository,
+          then re-run with -e backup_init=true to create it.
+      when: not ansible_check_mode and _restic_repo.rc != 0 and not backup_init | bool
+
+    - name: Initialise the repository (explicitly requested)
+      ansible.builtin.command:
+        argv: [restic, init]
+      environment: "{{ _restic_env }}"
+      changed_when: true
+      no_log: true
+      when: not ansible_check_mode and _restic_repo.rc != 0 and backup_init | bool
+
+    - name: Install systemd units
+      become: true
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - workstation-backup.service
+        - workstation-backup.timer
+        - workstation-backup-check.service
+        - workstation-backup-check.timer
+      register: _backup_units
+
+    - name: Reload systemd
+      become: true
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: _backup_units is changed and ansible_service_mgr == 'systemd'
+
+    - name: Timers (only with backup_timer_enable)
+      become: true
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: "{{ backup_timer_enable | bool }}"
+        state: "{{ 'started' if backup_timer_enable | bool else 'stopped' }}"
+      loop: [workstation-backup.timer, workstation-backup-check.timer]
+      when: ansible_service_mgr == 'systemd'
+
+    - name: How to run
+      ansible.builtin.debug:
+        msg: >-
+          Backups configured. Run one now: sudo systemctl start workstation-backup.service;
+          follow it: journalctl -u workstation-backup -f.
+          {{ 'Timers enabled.' if backup_timer_enable | bool else 'Timers NOT enabled (backup_timer_enable: true to schedule).' }}
+          Restore: docs/backup-and-recovery.md.

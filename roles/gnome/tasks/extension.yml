@@ -1,54 +1,195 @@
 ---
-# extensions.gnome.org is the canonical source but publishes no checksums or
-# signatures; integrity relies on HTTPS (documented exception in AGENTS.md).
-- name: "Query extensions.gnome.org for a compatible release | {{ ext_uuid }}"
-  ansible.builtin.uri:
-    url: "https://extensions.gnome.org/extension-info/?uuid={{ ext_uuid | urlencode }}&shell_version={{ gnome_shell_major }}"
-    status_code: [200, 404]
-  register: ego_info
-  check_mode: false  # read-only GET
+# One extension. extensions.gnome.org is the canonical source but publishes no
+# checksums or signatures; integrity relies on HTTPS (documented exception).
+#
+# Provisioning: install a compatible release only if the extension is ABSENT; a
+# present one is kept (and reported if it doesn't support this Shell).
+# Upgrade (gnome_extensions_upgrade, set by upgrade.yml): replace an extension this
+# repo installed when EGO has a newer compatible release.
+# Installing is transactional; user preferences live in dconf and are untouched.
+- name: "Read installed metadata | {{ ext_uuid }}"
+  ansible.builtin.slurp:
+    src: "{{ gnome_ext_dir }}/{{ ext_uuid }}/metadata.json"
+  register: _ext_meta
+  # Absent = not installed.
+  failed_when: false
 
-- name: "Not compatible | {{ ext_uuid }}"
+- name: "Read installed-by-this-repo marker | {{ ext_uuid }}"
+  ansible.builtin.stat:
+    path: "{{ gnome_ext_dir }}/{{ ext_uuid }}/.workstation-version"
+  register: _ext_marker
+
+- name: "Installed state | {{ ext_uuid }}"
+  ansible.builtin.set_fact:
+    _ext_installed: "{{ _ext_meta.content is defined }}"
+    _ext_installed_meta: "{{ (_ext_meta.content | b64decode | from_json) if _ext_meta.content is defined else {} }}"
+
+- name: "Installed release doesn't support this Shell | {{ ext_uuid }}"
   ansible.builtin.debug:
-    msg: "{{ ext_uuid }} has no release compatible with GNOME Shell {{ gnome_shell_major }}; skipping."
-  when: ego_info.status == 404
+    msg: >-
+      WARNING: installed {{ ext_uuid }} (version {{ _ext_installed_meta.version | default('?') }}) doesn't list
+      GNOME Shell {{ gnome_shell_major }} as supported. Run ./bootstrap.sh upgrade, or disable it.
+  when:
+    - _ext_installed | bool
+    - gnome_shell_major | string not in (_ext_installed_meta['shell-version'] | default([]) | map('string') | map('regex_replace', '\.[0-9]+$', '') | list)
 
-- name: "Install / update | {{ ext_uuid }}"
-  when: ego_info.status == 200
+- name: "Installed outside this repo; not upgraded | {{ ext_uuid }}"
+  ansible.builtin.debug:
+    msg: "{{ ext_uuid }} was installed outside this repo (e.g. Extension Manager); upgrade it there."
+  when: gnome_extensions_upgrade | bool and _ext_installed | bool and not _ext_marker.stat.exists
+
+- name: "Install or upgrade | {{ ext_uuid }}"
+  when: not _ext_installed | bool or (gnome_extensions_upgrade | bool and _ext_marker.stat.exists)
   block:
-    - name: "Read installed metadata | {{ ext_uuid }}"
-      ansible.builtin.slurp:
-        src: "{{ gnome_ext_dir }}/{{ ext_uuid }}/metadata.json"
-      register: ext_meta
-      # Absent when not installed yet; treated as "not installed".
-      failed_when: false
+    - name: "Query extensions.gnome.org | {{ ext_uuid }}"
+      ansible.builtin.uri:
+        url: "{{ gnome_ego_url }}/extension-info/?uuid={{ ext_uuid | urlencode }}&shell_version={{ gnome_shell_major }}"
+        status_code: [200, 404]
+      register: _ego
+      check_mode: false  # read-only GET
 
-    # Only replaces an older copy of the same extension (no user data lives in the
-    # extension dir; its settings are in dconf). A newer local copy is left alone.
-    - name: "Download and unpack | {{ ext_uuid }}"
-      when: >-
-        ext_meta.content is not defined or
-        ((ext_meta.content | b64decode | from_json).version | default(0) | int) < (ego_info.json.version | int)
+    - name: "No compatible release | {{ ext_uuid }}"
+      ansible.builtin.debug:
+        msg: "{{ ext_uuid }}: extensions.gnome.org has no release compatible with GNOME Shell {{ gnome_shell_major }}; skipped."
+      when: _ego.status == 404
+
+    - name: "Validate the release metadata | {{ ext_uuid }}"
+      ansible.builtin.assert:
+        that:
+          - _ego.json is mapping
+          - (_ego.json.version | default('')) | string is match('^[0-9]+$')
+          - (_ego.json.download_url | default('')) is match('^/download-extension/[A-Za-z0-9._@%-]+\.shell-extension\.zip\?version_tag=[0-9]+$')
+        fail_msg: "{{ ext_uuid }}: unexpected response from extensions.gnome.org; not installing."
+        quiet: true
+      when: _ego.status == 200
+
+    - name: "Download, check and swap in | {{ ext_uuid }}"
+      when:
+        - _ego.status == 200
+        - (_ego.json.version | int) > (_ext_installed_meta.version | default(0) | int)
       block:
-        - name: "Remove older version | {{ ext_uuid }}"
-          ansible.builtin.file:
-            path: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
-            state: absent
+        - name: "Would install (check mode) | {{ ext_uuid }}"
+          ansible.builtin.debug:
+            msg: "Check mode: would install {{ ext_uuid }} version {{ _ego.json.version }}."
+          when: ansible_check_mode
 
-        - name: "Create dir | {{ ext_uuid }}"
+        - name: "Temp dir | {{ ext_uuid }}"
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: .gnome-ext
+          register: _ext_tmp
+          when: not ansible_check_mode
+
+        - name: "Download | {{ ext_uuid }}"
+          ansible.builtin.get_url:
+            url: "{{ gnome_ego_url }}{{ _ego.json.download_url }}"
+            dest: "{{ _ext_tmp.path }}/ext.zip"
+            mode: "0600"
+          when: not ansible_check_mode
+
+        - name: "Inspect archive | {{ ext_uuid }}"
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - "{{ role_path }}/files/check_extension_zip.py"
+              - "{{ _ext_tmp.path }}/ext.zip"
+              - "{{ ext_uuid }}"
+              - "{{ gnome_shell_major }}"
+          register: _ext_check
+          changed_when: false
+          failed_when: _ext_check.rc != 0
+          when: not ansible_check_mode
+
+        - name: "Staging dir | {{ ext_uuid }}"
           ansible.builtin.file:
-            path: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
+            path: "{{ gnome_staging_dir }}/{{ ext_uuid }}"
+            state: "{{ item }}"
+            mode: "0700"
+          loop: [absent, directory]
+          when: not ansible_check_mode
+
+        - name: "Extract into staging | {{ ext_uuid }}"
+          ansible.builtin.unarchive:
+            src: "{{ _ext_tmp.path }}/ext.zip"
+            dest: "{{ gnome_staging_dir }}/{{ ext_uuid }}"
+            remote_src: true
+          when: not ansible_check_mode
+
+        - name: "Staged files are readable | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ gnome_staging_dir }}/{{ ext_uuid }}"
+            mode: "0755"
+          when: not ansible_check_mode
+
+        - name: "Check for settings schemas | {{ ext_uuid }}"
+          ansible.builtin.stat:
+            path: "{{ gnome_staging_dir }}/{{ ext_uuid }}/schemas"
+          register: _ext_schemas
+
+        - name: "Compile settings schemas in staging | {{ ext_uuid }}"
+          ansible.builtin.command:
+            argv: [glib-compile-schemas, "{{ gnome_staging_dir }}/{{ ext_uuid }}/schemas"]
+          changed_when: true
+          when: not ansible_check_mode and _ext_schemas.stat.exists | default(false)
+
+        - name: "Record the installed version | {{ ext_uuid }}"
+          ansible.builtin.copy:
+            content: "{{ _ego.json.version }}\n"
+            dest: "{{ gnome_staging_dir }}/{{ ext_uuid }}/.workstation-version"
+            mode: "0644"
+          when: not ansible_check_mode
+
+        - name: "Check extensions dir | {{ ext_uuid }}"
+          ansible.builtin.stat:
+            path: "{{ gnome_ext_dir }}"
+          register: _ext_dir_stat
+
+        - name: "Create extensions dir | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ gnome_ext_dir }}"
             state: directory
             mode: "0755"
+          when: not ansible_check_mode and not _ext_dir_stat.stat.exists
 
-        - name: "Unpack | {{ ext_uuid }}"
-          ansible.builtin.unarchive:
-            src: "https://extensions.gnome.org{{ ego_info.json.download_url }}"
-            dest: "{{ gnome_ext_dir }}/{{ ext_uuid }}"
-            remote_src: true
+        - name: "Swap | {{ ext_uuid }}"
+          when: not ansible_check_mode
+          block:
+            - name: "Keep the previous version aside | {{ ext_uuid }}"
+              ansible.builtin.command:
+                argv: [mv, -T, "{{ gnome_ext_dir }}/{{ ext_uuid }}", "{{ gnome_staging_dir }}/{{ ext_uuid }}.previous"]
+              changed_when: true
+              when: _ext_installed | bool
 
-        - name: "Compile settings schemas | {{ ext_uuid }}"
-          ansible.builtin.command:
-            argv: [glib-compile-schemas, "{{ gnome_ext_dir }}/{{ ext_uuid }}/schemas"]
-            removes: "{{ gnome_ext_dir }}/{{ ext_uuid }}/schemas"
-          changed_when: true
+            - name: "Move the new version into place | {{ ext_uuid }}"
+              ansible.builtin.command:
+                argv: [mv, -T, "{{ gnome_staging_dir }}/{{ ext_uuid }}", "{{ gnome_ext_dir }}/{{ ext_uuid }}"]
+              changed_when: true
+
+          rescue:
+            - name: "Restore the previous version | {{ ext_uuid }}"
+              ansible.builtin.command:
+                argv: [mv, -T, "{{ gnome_staging_dir }}/{{ ext_uuid }}.previous", "{{ gnome_ext_dir }}/{{ ext_uuid }}"]
+                removes: "{{ gnome_staging_dir }}/{{ ext_uuid }}.previous"
+              changed_when: true
+
+            - name: "Swap failed | {{ ext_uuid }}"
+              ansible.builtin.fail:
+                msg: "Installing {{ ext_uuid }} failed; the previous version (if any) was restored."
+
+        # Only reached after a successful swap.
+        - name: "Remove the previous version | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ gnome_staging_dir }}/{{ ext_uuid }}.previous"
+            state: absent
+          when: not ansible_check_mode
+
+      always:
+        - name: "Clean up | {{ ext_uuid }}"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ _ext_tmp.path | default('') }}"
+            - "{{ gnome_staging_dir }}/{{ ext_uuid }}"
+          when: item | length > 0 and not ansible_check_mode

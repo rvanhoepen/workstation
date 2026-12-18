@@ -1,0 +1,5 @@
+---
+# Evaluated lazily, only inside no_log tasks; never stored as a fact. Already
+# schema-validated by bootstrap.sh (scripts/private_config.py validate-secret wifi).
+_wifi_networks: >-
+  {{ ((lookup('env', 'WORKSTATION_SECRET_WIFI') or '{}') | from_json).wifi_networks | default([]) }}

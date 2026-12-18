@@ -11,6 +11,7 @@
       key_url: https://mise.jdx.dev/gpg-key.pub
       key_path: /etc/apt/keyrings/mise-archive-keyring.gpg
       key_fingerprints: [24853EC9F655CE80B48E6C3A8B81C9D17413A06D]
+      release_url: https://mise.jdx.dev/deb/dists/stable/Release
       dearmor: true
       line: "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.gpg arch={{ deb_arch }}] https://mise.jdx.dev/deb stable main"
       packages: [mise]

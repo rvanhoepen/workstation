@@ -1,0 +1,4 @@
+---
+# Evaluated lazily, only inside no_log tasks; never stored as a fact.
+_pro_token: >-
+  {{ ((lookup('env', 'WORKSTATION_SECRET_UBUNTU_PRO') or '{}') | from_json).UBUNTU_PRO_TOKEN | default('') }}

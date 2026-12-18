@@ -4,6 +4,7 @@
   ansible.builtin.apt:
     name: "{{ desktop_packages }}"
     state: present
+  register: _desktop_pkgs
 
 - name: Ubuntu restricted extras skipped (EULA not accepted)
   ansible.builtin.debug:
@@ -37,25 +38,46 @@
     name: cups
     enabled: true
     state: started
-  when: ansible_service_mgr == 'systemd' and 'cups' in desktop_packages
+  when: >-
+    ansible_service_mgr == 'systemd' and 'cups' in desktop_packages
+    and not (ansible_check_mode and _desktop_pkgs is changed)
 
-- name: Add Flathub remote (system-wide)
-  become: true
-  community.general.flatpak_remote:
-    name: flathub
-    flatpakrepo_url: https://dl.flathub.org/repo/flathub.flatpakrepo
-    state: present
+- name: Check for flatpak
+  ansible.builtin.stat:
+    path: /usr/bin/flatpak
+  register: _flatpak_bin
 
-- name: Install Flatpak apps
-  become: true
-  community.general.flatpak:
-    name: "{{ flatpak_apps }}"
-    remote: flathub
-    state: present
-  when: flatpak_apps | length > 0
+# Check mode on a fresh machine: flatpak itself isn't installed, so the modules
+# below can't query anything.
+- name: Flatpak apps can't be simulated yet
+  ansible.builtin.debug:
+    msg: "Check mode: would add Flathub and install {{ flatpak_apps | length }} Flatpak apps (flatpak not installed yet)."
+  when: ansible_check_mode and not _flatpak_bin.stat.exists
+
+- name: Flatpak apps
+  when: not (ansible_check_mode and not _flatpak_bin.stat.exists)
+  block:
+    - name: Add Flathub remote (system-wide)
+      become: true
+      community.general.flatpak_remote:
+        name: flathub
+        flatpakrepo_url: https://dl.flathub.org/repo/flathub.flatpakrepo
+        state: present
+
+    - name: Install Flatpak apps
+      become: true
+      community.general.flatpak:
+        name: "{{ flatpak_apps }}"
+        remote: flathub
+        state: present
+      when: flatpak_apps | length > 0
 
 - name: Nerd Fonts
-  ansible.builtin.include_tasks: nerd_font.yml
+  ansible.builtin.include_tasks:
+    file: nerd_font.yml
+    apply:
+      tags: [nerd_fonts]
   loop: "{{ nerd_fonts }}"
   loop_control:
     loop_var: font
+  tags: [nerd_fonts]

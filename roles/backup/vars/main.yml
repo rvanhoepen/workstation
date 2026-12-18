@@ -1,0 +1,6 @@
+---
+# Evaluated lazily, only in no_log tasks; never stored as a fact.
+_backup_secret: "{{ (lookup('env', 'WORKSTATION_SECRET_BACKUPS') or '{}') | from_json }}"
+_restic_env: >-
+  {{ {'RESTIC_REPOSITORY': backup_repository, 'RESTIC_PASSWORD': _backup_secret.restic_password | default('')}
+     | combine(_backup_secret.restic_env | default({})) }}

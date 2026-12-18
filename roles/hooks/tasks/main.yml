@@ -6,9 +6,36 @@
     path: "{{ playbook_dir }}/.git"
   register: repo_git
 
+- name: Check for installed hooks
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/.git/hooks/pre-commit"
+  register: _hook
+
 - name: Install pre-commit git hooks
-  ansible.builtin.command: mise exec -- pre-commit install --install-hooks
-  args:
-    chdir: "{{ playbook_dir }}"
-    creates: "{{ playbook_dir }}/.git/hooks/pre-commit"
-  when: repo_git.stat.exists
+  when: repo_git.stat.exists and not _hook.stat.exists
+  block:
+    - name: Would install hooks (check mode)
+      ansible.builtin.debug:
+        msg: "Check mode: would install the pre-commit git hooks into {{ playbook_dir }}/.git/hooks."
+      when: ansible_check_mode
+
+    # The pinned pre-commit, resolved with ONLY the system mise config, from /:
+    # `mise exec --` in the checkout would load the user's and any parent
+    # directory's mise config and auto-install their tools.
+    - name: Locate the baseline pre-commit
+      ansible.builtin.command:
+        argv: [mise, exec, "aqua:pre-commit/pre-commit@{{ mise_tools['aqua:pre-commit/pre-commit'] }}", --, sh, -c, "command -v pre-commit"]
+        chdir: /
+      environment:
+        MISE_GLOBAL_CONFIG_FILE: /etc/mise/config.toml
+        MISE_EXEC_AUTO_INSTALL: "false"
+      register: _pre_commit_bin
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Install the hooks
+      ansible.builtin.command:
+        argv: ["{{ _pre_commit_bin.stdout }}", install, --install-hooks]
+        chdir: "{{ playbook_dir }}"
+        creates: "{{ playbook_dir }}/.git/hooks/pre-commit"
+      when: not ansible_check_mode

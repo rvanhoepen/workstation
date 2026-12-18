@@ -9,8 +9,14 @@ on:
 permissions:
   contents: read
 
+# PRs: a new push cancels the superseded run of the same PR. Push, scheduled and
+# manual runs get a unique group (run id), so none is cancelled or replaced while
+# pending by another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -38,3 +44,29 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}  # read-only; avoids API rate limits when mise resolves tools
         run: tests/lint.sh lint
+
+  # Cheap isolated tests of security-relevant logic (apt keyring verification,
+  # secret-file structure, private config schema, test-export isolation). Synthetic
+  # keys and data only; no personal secrets, no private repository.
+  regression:
+    name: regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install apt dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ansible python3-yaml gnupg
+          echo /usr/bin >> "$GITHUB_PATH"
+
+      - name: Install mise (pinned, signature-verified)
+        run: tests/ci-install-mise.sh
+
+      - name: Regression suites
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # read-only; avoids API rate limits when mise resolves tools
+        run: tests/lint.sh regression
