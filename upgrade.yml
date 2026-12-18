@@ -1,0 +1,45 @@
+---
+# Explicit upgrades. Provisioning installs pinned / current-state versions; this
+# playbook is the only thing that moves them forward. Expected to report changes.
+# Package upgrades within the installed release only: never a distribution release upgrade.
+- name: Upgrade
+  hosts: localhost
+  become: false
+
+  pre_tasks:
+    - name: Platform facts
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [always]
+
+  tasks:
+    - name: Upgrade apt packages (within the current release)
+      become: true
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+        autoremove: true
+      tags: [apt]
+
+    - name: Update Flatpak apps and runtimes
+      become: true
+      ansible.builtin.command: flatpak update --noninteractive --assumeyes
+      register: flatpak_update
+      changed_when: "'Nothing to do' not in flatpak_update.stdout"
+      when: is_desktop | bool
+      tags: [flatpak]
+
+    - name: Report mise tools with newer releases than the pins in mise_tools
+      ansible.builtin.command: mise outdated
+      args:
+        chdir: "{{ ansible_env.HOME }}"
+      register: mise_outdated
+      changed_when: false
+      check_mode: false
+      tags: [mise]
+
+    - name: Show mise pins to review
+      ansible.builtin.debug:
+        msg: >-
+          {{ mise_outdated.stdout_lines if mise_outdated.stdout | length > 0 else 'All mise tools are at their latest release.' }}
+          To upgrade: review the release, bump the version in group_vars/all.yml (mise_tools), re-run provisioning.
+      tags: [mise]

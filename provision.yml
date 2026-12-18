@@ -1,0 +1,53 @@
+---
+# Phase 2: provision. System state and software only.
+# Must succeed with no personal secrets and no accounts (no GitHub login needed).
+- name: "Phase 2: provision"
+  hosts: localhost
+  become: false
+
+  pre_tasks:
+    - name: Platform facts
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [always]
+
+  roles:
+    # --- System (apt) ---------------------------------------------------------
+    - role: base
+      tags: [base]
+    - role: security
+      tags: [security]
+    - role: hardware
+      tags: [hardware]
+      when: ansible_virtualization_role | default('NA') != 'guest'
+    - role: gh
+      tags: [gh]
+    - role: docker
+      tags: [docker]
+      when: install_docker | bool
+    # --- Dev tools (mise) -----------------------------------------------------
+    - role: mise
+      tags: [mise]
+    - role: hooks
+      tags: [hooks]
+    # --- Desktop (graphical machines only) ------------------------------------
+    - role: desktop
+      tags: [desktop]
+      when: is_desktop | bool
+    - role: chrome
+      tags: [desktop, chrome]
+      when: is_desktop | bool and install_chrome | bool
+    - role: warp
+      tags: [desktop, warp]
+      when: is_desktop | bool and install_cloudflare_warp | bool
+    - role: wireshark
+      tags: [desktop, wireshark]
+      when: is_desktop | bool and install_wireshark | bool
+    - role: ghostty
+      tags: [desktop, ghostty]
+      when: is_desktop | bool
+    - role: gnome
+      tags: [desktop, gnome]
+      when: is_desktop | bool
+    # --- Your additions -------------------------------------------------------
+    - role: extras
+      tags: [extras]

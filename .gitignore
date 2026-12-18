@@ -44,9 +44,18 @@ service-account*.json
 .vault_pass*
 .vault-password*
 vault_pass*.txt
-secrets.y*ml
 *.secret
 *.secrets
+
+# secrets/ holds only encrypted files (and the example config). Anything else
+# there, e.g. a decrypted copy, is ignored. (The root-level secrets.yml is the
+# phase-4 playbook and must stay tracked.)
+secrets/*
+!secrets/*.sops.yaml
+!secrets/*.sops.yml
+!secrets/.sops.yaml.example
+*.decrypted.*
+*.dec.yaml
 
 # age identities (private keys). Encrypted *.age / *.sops.* files ARE safe to commit.
 keys.txt

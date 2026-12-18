@@ -1,0 +1,16 @@
+---
+# Phase 5: personalization. Declarative user configuration via chezmoi, then any
+# tools your dotfiles declare in ~/.config/mise/config.toml.
+# Applying dotfiles runs code from your dotfiles repo (templates, run_ scripts):
+# only point DOTFILES_REPO at a repo you control.
+- name: "Phase 5: personalize"
+  hosts: localhost
+  become: false
+
+  pre_tasks:
+    - name: Platform facts
+      ansible.builtin.import_tasks: tasks/platform.yml
+      tags: [always]
+
+  roles:
+    - { role: dotfiles, tags: [dotfiles] }
