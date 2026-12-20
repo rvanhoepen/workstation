@@ -108,13 +108,17 @@ expect_idempotent() {
 }
 
 # expect_absent DESC NEEDLE PATH...: grep must report "not found" (1), not an error (2).
+# Paths that don't exist are skipped (nothing there to leak into); sockets, FIFOs
+# and devices are skipped. Any other grep error fails: absence must be provable.
 expect_absent() {
-  local desc=$1 needle=$2 rc=0; shift 2
-  sudo grep -rqF -- "$needle" "$@" 2>/dev/null || rc=$?
+  local desc=$1 needle=$2 rc=0 p paths=(); shift 2
+  for p in "$@"; do sudo test -e "$p" && paths+=("$p"); done
+  ((${#paths[@]})) || { ok "$desc (none of the paths exist)"; return; }
+  sudo grep -rqF --devices=skip -- "$needle" "${paths[@]}" 2>"$LOGS/.absent.err" || rc=$?
   case $rc in
     1) ok "$desc" ;;
     0) fail "$desc: found in $*" ;;
-    *) fail "$desc: grep error (rc=$rc); can't prove absence" ;;
+    *) cat "$LOGS/.absent.err" >&2; fail "$desc: grep error (rc=$rc); can't prove absence" ;;
   esac
 }
 
@@ -557,7 +561,10 @@ EOF
   { sudo grep -qx 'ssid=CI Home' "$d/workstation-home.nmconnection" && sudo grep -qx 'key-mgmt=sae' "$d/workstation-office.nmconnection" \
     && sudo grep -qx 'hidden=true' "$d/workstation-office.nmconnection" && sudo grep -qx 'autoconnect-priority=100' "$d/workstation-home.nmconnection"; } \
     || fail "profile content wrong"
-  if sudo grep -qE '^(interface-name|mac-address)' "$d"/workstation-*.nmconnection; then fail "profile bound to hardware"; fi
+  # Glob expanded by root (the dir is 0700); only "not found" (rc 1) passes.
+  local hw_rc=0
+  sudo bash -c 'grep -qE "^(interface-name|mac-address)" "$1"/workstation-*.nmconnection' _ "$d" || hw_rc=$?
+  [[ $hw_rc == 1 ]] || fail "profile bound to hardware, or profiles unreadable (grep rc=$hw_rc)"
   ok "profiles: WPA2-PSK and WPA3-SAE, priority, hidden; portable (no interface/MAC)"
   logged "$LOGS/secrets1.log" "CONFLICT: Wi-Fi network 'conflict' was skipped" || fail "conflict not reported"
   sudo test ! -e "$d/workstation-conflict.nmconnection" || fail "conflicting network written"
